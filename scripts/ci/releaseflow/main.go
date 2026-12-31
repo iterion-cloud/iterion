@@ -6,6 +6,7 @@
 //	releaseflow plan    -branch B -event E -input I -proven S -hold-script H  # gate: decide the base
 //	releaseflow intent  -dir D -base C -branch B -event E -input I -proven S -hold-script H -out F  # decide, record the intent
 //	releaseflow publish -dir D -base C -branch B -event E -input I -proven S -hold-script H -intent F  # write the cut
+//	releaseflow sign    -latest-script P -hold-script H        # sign: land every cut that waits, under the release key
 //	releaseflow land [-version X.Y.Z] -latest-script P -hold-script H  # the operator signs and lands it (scripts/ci/release-land.sh)
 //	releaseflow retract -version X.Y.Z  # an operator's retraction
 //	releaseflow notes -version X.Y.Z -repo OWNER/NAME  # print the Release body of tag vX.Y.Z (no token)
@@ -26,9 +27,10 @@
 // file is byte for byte what the plugin writes with main's header — and
 // computes the tree in a worktree of the base: the version in package.json
 // and Chart.yaml, the section, main's floors aligner, main's corpus re-pin.
-// publish writes that commit on a branch of its own and stops; land, on the
-// operator's machine, signs the one that lands with the same tree, author and
-// message, tags it, and writes every later stage.
+// publish writes that commit on a branch of its own and stops; sign, in the
+// next job, signs the one that lands with the same tree, author and message,
+// tags it, and writes every later stage. land does the same on the operator's
+// machine, under his key.
 // The commit names its run (Release-Run), and the run records its intent —
 // base, version, derived change, event and input — as its release-intent
 // artifact before the commit is written; reconcile adopts, and verify-tag
@@ -48,15 +50,16 @@
 // Environment: GITHUB_API_URL, GITHUB_GRAPHQL_URL, GITHUB_SERVER_URL,
 // GITHUB_REPOSITORY (set by Actions, or by scripts/ci/release-land.sh) and GH_TOKEN, for every subcommand but
 // collect, which reads the checkout only; GITHUB_RUN_ID and
-// RELEASE_COMMIT_TOKEN for publish and reconcile-tag (reconcile with the
+// RELEASE_COMMIT_TOKEN for publish, sign and reconcile-tag (reconcile with the
 // token, run by the reconcile-tag job) — the release app's installation
-// token, which writes the release commit on its cut branch and the tag's ref
-// of a release commit GitHub signed, nothing else (ADR-187, #4427).
+// token, which writes the release commit on its cut branch, the one push that
+// lands it with its tag, and the tag's ref of a release commit GitHub signed,
+// nothing else (ADR-187, #4427); RELEASE_SIGNING_KEY for sign, the release
+// key, armored (ADR-197).
 package main
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"flag"
 	"fmt"
@@ -102,8 +105,7 @@ var newGitHub = func() (*client, repo, error) {
 	if env["GITHUB_SERVER_URL"] != "https://github.com" {
 		return nil, repo{}, fmt.Errorf("refusing GITHUB_SERVER_URL %q: the token goes to https://github.com only", env["GITHUB_SERVER_URL"])
 	}
-	auth := "AUTHORIZATION: basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+env["GH_TOKEN"]))
-	return gh, repo{dir: ".", authURL: env["GITHUB_SERVER_URL"], auth: auth}, nil
+	return gh, repo{dir: ".", authURL: env["GITHUB_SERVER_URL"], auth: basicAuth(env["GH_TOKEN"])}, nil
 }
 
 // newCommitter builds the client publish and reconcile-tag write the release
@@ -111,16 +113,20 @@ var newGitHub = func() (*client, repo, error) {
 // tests replace it. It goes to the same API hosts as the job token, never
 // anywhere else.
 var newCommitter = func() (*client, error) {
-	token := os.Getenv("RELEASE_COMMIT_TOKEN")
-	// Out of the environment once read: no git, script or other child the
-	// flow starts inherits it.
-	if err := os.Unsetenv("RELEASE_COMMIT_TOKEN"); err != nil {
+	token, err := appToken()
+	if err != nil {
 		return nil, err
 	}
-	if token == "" {
-		return nil, errors.New("missing environment: RELEASE_COMMIT_TOKEN, the release app's installation token publish and reconcile-tag write the release commit and the tag's ref with")
-	}
 	return newGitHubClient(os.Getenv("GITHUB_API_URL"), os.Getenv("GITHUB_GRAPHQL_URL"), os.Getenv("GITHUB_REPOSITORY"), token)
+}
+
+// appToken takes the release app's installation token from the environment.
+func appToken() (string, error) {
+	token, err := takeEnv("RELEASE_COMMIT_TOKEN")
+	if err == nil && token == "" {
+		err = errors.New("missing environment: RELEASE_COMMIT_TOKEN, the release app's installation token: publish, sign and reconcile-tag write the release commit and the tag's ref with it")
+	}
+	return token, err
 }
 
 // ownerRepo is a repository's OWNER/NAME.
@@ -137,7 +143,7 @@ var (
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: releaseflow reconcile|reconcile-tag|plan|collect|intent|publish|land|verify-tag|retract|notes [flags]")
+		return errors.New("usage: releaseflow reconcile|reconcile-tag|plan|collect|intent|publish|sign|land|verify-tag|retract|notes [flags]")
 	}
 	sub := args[0]
 	fs := flag.NewFlagSet("releaseflow "+sub, flag.ContinueOnError)
@@ -153,6 +159,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		"collect":       {"out", "recommended"},
 		"intent":        {"dir", "base", "branch", "event", "input", "proven", "hold-script", "out"},
 		"publish":       {"dir", "base", "branch", "event", "input", "proven", "hold-script", "intent"},
+		"sign":          {"latest-script", "hold-script"},
 		"land":          {"version", "latest-script", "hold-script"},
 		"verify-tag":    {"ref", "sha", "hold-script"},
 		"retract":       {"version"},
@@ -222,7 +229,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 		f.committer = c
 	}
-	if sub == "intent" || sub == "publish" || sub == "land" || sub == "reconcile" || sub == "reconcile-tag" || sub == "verify-tag" {
+	if sub == "intent" || sub == "publish" || sub == "sign" || sub == "land" || sub == "reconcile" || sub == "reconcile-tag" || sub == "verify-tag" {
 		// The header is main's: the workflow runs the helper from main's
 		// checkout.
 		src, err := os.ReadFile("scripts/changelog-writer.mjs")
@@ -254,6 +261,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return f.writeIntent(ctx, get("dir"), get("branch"), get("event"), get("input"), get("proven"), get("base"), get("out"), stdout)
 	case "publish":
 		return f.publish(ctx, get("dir"), get("branch"), get("event"), get("input"), get("proven"), get("base"), get("intent"))
+	case "sign":
+		key, err := takeEnv(releaseKeyEnv)
+		if err != nil {
+			return err
+		}
+		token, err := appToken()
+		if err != nil {
+			return err
+		}
+		f.operator = signJob(token)
+		return f.sign(ctx, key)
 	case "land":
 		f.operator = &operator{lock: landLock(f.repo), lockWait: 2 * time.Minute, settle: 2 * time.Second, answer: 10 * time.Second}
 		return f.land(ctx, get("version"))

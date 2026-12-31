@@ -4,7 +4,7 @@ Every change lands through a pull request whose `revi/review` gate is green.
 The documented exceptions: the admin bypass (`--admin` on a PR only), the
 **operator direct-landing lane** and the **admin
 merge a [parked gate](#a-parked-gate-is-a-rerouting-signal-not-a-wait)
-opens** (§ below), and the release, whose commit the operator signs
+opens** (§ below), and the release, whose commit CI signs
 onto `main` with no PR and no gate. So a change is reviewed through one of
 three doors: a green `revi/review`; a local loop at the parity bar (the
 parked-gate merge); or the direct-landing lane — local gate and train, CI as
@@ -106,7 +106,7 @@ request is not auto-merged: it lands on the owner's direct go, through
 [the CI is the gate](../../merge-policy.md#the-ci-is-the-gate) — the head
 pinned, the required check-runs read back, `main`'s move since the base
 checked for overlap — then one squash it signs and pushes, never GitHub's
-merge ([why](../../merge-policy.md#every-commit-of-main-is-signed-by-the-operator)).
+merge ([why](../../merge-policy.md#every-commit-of-main-is-signed-by-a-key-main-lists)).
 Required (ruleset 29414654, pinned to GitHub Actions): `test`,
 `vendor-check`, `golangci`, `brand`, `fmt-check`, `helm-lint`; `race` and
 `mongo-conformance` are held out by ADR-173 (`test` aggregates its legs).

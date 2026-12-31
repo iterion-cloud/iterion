@@ -122,9 +122,9 @@ ships or reviews one ([merge and gate](review-and-merge.md)).
 - **No shipped artifact carries `iterion_exact`** ([ADR-181](../../adr/181-exact-runs-are-born-behind-a-compiled-capability-and-the-v8-cut-is-the-drain.md) D1). The guarantee is a probe at every shipping boundary, whatever built the binary: in release.yml and desktop-release.yml, every step that signs, uploads or releases is immediately preceded by [scripts/ci/exact-tag-probe.sh](../../../scripts/ci/exact-tag-probe.sh) `--payload` over the paths it ships (it opens the zip, AppImage, .deb, tarball and NSIS packages and the gzip, xz, zstd and bzip2 streams, a package inside a package included, and reads every Go binary's buildinfo, a universal binary slice by slice; it refuses what it cannot read, a UPX-packed executable among them); every Dockerfile an image workflow builds ends with an `exact-tag-probe` stage that reads every Go binary of the image and gates the last stage (it reads the image's final filesystem, not its layers: a tagged binary a later instruction deletes or overwrites still ships in a lower layer). internal/ciguard's `exact_release_*` tests (a best-effort tripwire over the shipping markers they recognise, not a proof against a step written to hide its upload) pin each probe step and stage, fail on a shipping workflow nobody classified or a step shipping through a route the probe does not read (a repository file or Taskfile task the step runs, read transitively; in a binary workflow, an execution the guard cannot read or an unknown action), and trip on the tag's name in a build source of what ships.
 - **version.yml** — release-it proposes the version and section in an
   untrusted job; `scripts/ci/releaseflow` bounds them and writes the derived
-  commit on `release-cut-vX.Y.Z`; the operator signs and lands it before
-  anything else lands on `main`
-  ([landing the cut](../../merge-policy.md#landing-the-cut)).
+  commit on `release-cut-vX.Y.Z`; its `sign` job lands it under the release
+  key, or the operator does, before anything else lands on `main`
+  ([how](../../merge-policy.md#how-a-release-is-written)).
   It cuts the commit a green heavy run of `🧪 Tests` on `main` proved, one
   release a day at most; a `workflow_dispatch` releases
   `main`'s tip now, for a fix that cannot wait

@@ -74,9 +74,18 @@ func runLineScript(t *testing.T, script, stdin string, env map[string]string) li
 	return r
 }
 
+// lineRefScriptWith is a copy of the ref script beside the verifier whose
+// list it reads, with lines opened there.
+func lineRefScriptWith(t *testing.T, lines string) string {
+	t.Helper()
+	script := filepath.Join(filepath.Dir(scriptListingLine(t, verifyReleaseCLIScript, lines)), filepath.Base(releaseLineRefScript))
+	mustWriteFile(t, script, string(mustRead(t, releaseLineRefScript)))
+	return script
+}
+
 // TestTheReleaseLineRefAdmitsMainAndReleaseLinesOnly holds the ref input to
 // its one shape before any git command reads it: an automatic run releases
-// main whatever the input says, a dispatch releases main or release/vN, and
+// main whatever the input says, a dispatch releases main or a line main lists, and
 // everything else — a feature branch, a tag, a full ref, a padded or
 // multi-line value — is refused with an annotation.
 //
@@ -87,6 +96,10 @@ func runLineScript(t *testing.T, script, stdin string, env map[string]string) li
 //     "an automatic run ignores the ref input" releases release/v7.
 func TestTheReleaseLineRefAdmitsMainAndReleaseLinesOnly(t *testing.T) {
 	const fromMain = "refs/heads/main"
+	script := lineRefScriptWith(t, "release/v7 release/v12 release/v9999")
+	if r := runLineScript(t, releaseLineRefScript, "", map[string]string{"EVENT": "workflow_dispatch", "WORKFLOW_REF": fromMain, "INPUT_REF": "release/v9998"}); r.code != 1 || !strings.Contains(r.log, "main lists no line release/v9998") {
+		t.Errorf("as shipped, a line nobody opened: exit %d, output %v\nlog: %s", r.code, r.output, r.log)
+	}
 	for _, tc := range []struct {
 		name                    string
 		event, workflowRef, ref string
@@ -101,6 +114,8 @@ func TestTheReleaseLineRefAdmitsMainAndReleaseLinesOnly(t *testing.T) {
 		{name: "an automatic run ignores the ref input", event: "workflow_run", workflowRef: fromMain, ref: "release/v7", wantBranch: "main", wantLog: "is a dispatch's and is ignored"},
 		{name: "an automatic run without input releases main", event: "workflow_run", workflowRef: fromMain, ref: "", wantBranch: "main"},
 		{name: "a four-digit line is a line", event: "workflow_dispatch", workflowRef: fromMain, ref: "release/v9999", wantBranch: "release/v9999"},
+		{name: "a branch named as a line main does not list is refused", event: "workflow_dispatch", workflowRef: fromMain, ref: "release/v8", wantCode: 1, wantLog: "main lists no line release/v8"},
+		{name: "a line whose name begins a listed one's is refused", event: "workflow_dispatch", workflowRef: fromMain, ref: "release/v1", wantCode: 1, wantLog: "main lists no line release/v1"},
 		{name: "a five-digit line is refused", event: "workflow_dispatch", workflowRef: fromMain, ref: "release/v10000", wantCode: 1},
 		{name: "a line number past the integer range is refused", event: "workflow_dispatch", workflowRef: fromMain, ref: "release/v9223372036854775808", wantCode: 1},
 		{name: "a non-ASCII digit is refused under a UTF-8 locale", event: "workflow_dispatch", workflowRef: fromMain, ref: "release/v\uff17", locale: "en_US.UTF-8", wantCode: 1},
@@ -125,7 +140,7 @@ func TestTheReleaseLineRefAdmitsMainAndReleaseLinesOnly(t *testing.T) {
 			if tc.locale != "" {
 				env["LC_ALL"] = tc.locale
 			}
-			r := runLineScript(t, releaseLineRefScript, "", env)
+			r := runLineScript(t, script, "", env)
 			if r.code != tc.wantCode {
 				t.Fatalf("exit %d, want %d (output %v)\nlog: %s", r.code, tc.wantCode, r.output, r.log)
 			}
@@ -249,7 +264,7 @@ func TestEachReleaseCaseEndsWhereTheLineSays(t *testing.T) {
 			current: "7.43.1", recommended: "7.44.0", version: "7.44.0", tags: "v7.43.1\n", wantBranch: "main", wantLatest: "true"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			line := runLineScript(t, releaseLineRefScript, "", map[string]string{
+			line := runLineScript(t, lineRefScriptWith(t, "release/v7"), "", map[string]string{
 				"EVENT": tc.event, "WORKFLOW_REF": fromMain, "INPUT_REF": tc.ref,
 			})
 			if tc.wantRefusedBy == "ref" {

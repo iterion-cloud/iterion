@@ -78,14 +78,19 @@ func shellWords(t *testing.T, line string, env map[string]string) []string {
 
 // TestTheWorkflowsCallTheHelperItKnows drives run() — flags, environment,
 // subcommands — with the argument lists the workflows' own run steps write,
-// through a whole release against the fake GitHub, the operator's landing
-// between the cut and the gate of its binaries: a renamed flag, a
-// dropped one or a subcommand the workflow names and the helper does not is
-// red here (S3-M3).
+// through a whole release against the fake GitHub, landed by the sign job or,
+// without its key, by the operator, before the gate of its binaries: a renamed
+// flag, a dropped one or a subcommand the workflow names and the helper does
+// not is red here (S3-M3).
 //
 // Mutation seen red: `-hold-script` renamed `-hold` in main.go.
 func TestTheWorkflowsCallTheHelperItKnows(t *testing.T) {
-	w := newSignedWorld(t)
+	t.Run("signed by the sign job", func(t *testing.T) { releaseByTheWorkflows(t, true) })
+	t.Run("signed by the operator", func(t *testing.T) { releaseByTheWorkflows(t, false) })
+}
+
+func releaseByTheWorkflows(t *testing.T, signs bool) {
+	w := newSigningWorld(t)
 	w.prepare("1.1.0", punctuated, nil)
 	version := workflowHelperCalls(t, "version.yml")
 	release := workflowHelperCalls(t, "release.yml")
@@ -118,7 +123,7 @@ func TestTheWorkflowsCallTheHelperItKnows(t *testing.T) {
 	if release["ref"] != desktop["ref"] {
 		t.Errorf("release.yml and desktop-release.yml gate differently: %q / %q", release["ref"], desktop["ref"])
 	}
-	for _, id := range []string{"reconcile", "plan", "collect", "intent", "publish"} {
+	for _, id := range []string{"reconcile", "plan", "collect", "intent", "publish", "sign"} {
 		if version[id] == "" {
 			t.Fatalf("version.yml's %s step calls no helper", id)
 		}
@@ -134,7 +139,7 @@ func TestTheWorkflowsCallTheHelperItKnows(t *testing.T) {
 			t.Errorf("releaseflow %v printed %q, want %q", words, out.String(), wantOut)
 		}
 	}
-	step(version["reconcile"], "tags=\n")
+	step(version["reconcile"], "tags=\nwaiting=\n")
 	step(version["plan"], "base="+w.baseSHA+"\n")
 	step(version["collect"], "version=1.1.0\n")
 	step(version["intent"], "cut=true\n")
@@ -153,7 +158,7 @@ func TestTheWorkflowsCallTheHelperItKnows(t *testing.T) {
 	// reconcile-tag, as its job runs it: it takes the release app's token
 	// for the tags it writes, and without one it fails rather than defer
 	// again and end green.
-	step(version["finish"], "tags=\n")
+	step(version["finish"], "tags=\nwaiting=1.1.0\n")
 	if committers != 2 {
 		t.Errorf("reconcile-tag asked for the release app's token %d time(s) in all, want once more than publish", committers)
 	}
@@ -165,14 +170,27 @@ func TestTheWorkflowsCallTheHelperItKnows(t *testing.T) {
 	if err := run(context.Background(), shellWords(t, version["finish"], env), io.Discard, &log); err == nil || !strings.Contains(err.Error(), "RELEASE_COMMIT_TOKEN") {
 		t.Errorf("reconcile-tag with an empty RELEASE_COMMIT_TOKEN: %v, want the missing token named", err)
 	}
-	// The operator lands it, with the arguments release-land.sh gives.
-	w.atMain(t)
-	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
-	newGitHub = func() (*client, repo, error) {
-		return w.gh.clientWith(fakeOperatorToken), repo{dir: ".", env: append(gittest.Env(), "GNUPGHOME="+w.gnupg)}, nil
+	t.Setenv("RELEASE_COMMIT_TOKEN", fakeAppToken)
+	t.Setenv("TMPDIR", w.tmp)
+	t.Setenv(releaseKeyEnv, "")
+	if signs {
+		t.Setenv(releaseKeyEnv, w.secret)
 	}
-	if err := run(context.Background(), []string{"land", "-latest-script", w.latestScript, "-hold-script", w.holdScript}, io.Discard, &log); err != nil {
-		t.Fatalf("releaseflow land: %v\n%s", err, log.String())
+	step(version["sign"], "")
+	w.forgotten(t)
+	if landed := refAt(w.world, "heads/main") != w.baseSHA; landed != signs {
+		t.Fatalf("the sign job landed the cut: %v, want %v\n%s", landed, signs, log.String())
+	}
+	if !signs {
+		// The operator lands it, with the arguments release-land.sh gives.
+		w.atMain(t)
+		t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+		newGitHub = func() (*client, repo, error) {
+			return w.gh.clientWith(fakeOperatorToken), repo{dir: ".", env: append(gittest.Env(), "GNUPGHOME="+w.gnupg)}, nil
+		}
+		if err := run(context.Background(), []string{"land", "-latest-script", w.latestScript, "-hold-script", w.holdScript}, io.Discard, &log); err != nil {
+			t.Fatalf("releaseflow land: %v\n%s", err, log.String())
+		}
 	}
 	sha := w.originRef("refs/tags/v1.1.0^{commit}")
 	if refAt(w.world, doneRef("1.1.0")) == "" {

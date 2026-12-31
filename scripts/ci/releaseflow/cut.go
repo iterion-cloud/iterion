@@ -7,9 +7,10 @@ import (
 	"strings"
 )
 
-// A cut is a release commit waiting for the operator's signature: publish
-// writes it on a branch of its own, never on the line it releases, and land
-// writes the commit that lands from it.
+// A cut is a release commit waiting for its signature: publish writes it on a
+// branch of its own, never on the line it releases, and the commit that lands
+// is written from it, by the sign job under the release key (sign.go) or by the
+// operator under his own (land.go).
 
 // cutPrefix names the cut branches. It stays outside release/*, the pattern
 // of the maintenance lines and of their ruleset, and holds no slash: a branch
@@ -27,12 +28,23 @@ func cutBranch(version string) string { return cutPrefix + version }
 // one primary key fingerprint a line; land.sh reads the same file.
 const signersPath = "scripts/ci/main-signers"
 
-// mainSigners are the fingerprints main's tip lists.
-func (f *flow) mainSigners() ([]string, error) {
+// releaseSigners are the fingerprints whose signature main's tip accepts on a
+// release: those of its every commit, and those of releases alone.
+func (f *flow) releaseSigners() ([]string, error) {
+	every, err := f.signersAt(signersPath)
+	if err != nil {
+		return nil, err
+	}
+	releases, err := f.signersAt(releaseSignersPath)
+	return append(every, releases...), err
+}
+
+// signersAt are the fingerprints a signers file of main's tip lists.
+func (f *flow) signersAt(path string) ([]string, error) {
 	if err := f.fetch("main"); err != nil {
 		return nil, err
 	}
-	src, err := f.git.show("refs/remotes/origin/main", signersPath)
+	src, err := f.git.show("refs/remotes/origin/main", path)
 	if err != nil {
 		return nil, fmt.Errorf("read the keys main accepts: %w", err)
 	}
@@ -47,7 +59,7 @@ func (f *flow) mainSigners() ([]string, error) {
 
 // signedBy judges where rc comes from, by what GitHub says of it. Landed, it
 // belongs to no pull request and is signed by GitHub — signer is then "" —
-// or by a key main-signers lists, whose fingerprint signer is. On its cut
+// or by a key main lists for a release, whose fingerprint signer is. On its cut
 // branch (onCut) it is GitHub's own, the publish job's, and belongs to no
 // pull request but one of that branch.
 func (f *flow) signedBy(ctx context.Context, rc releaseCommit, onCut bool) (signer string, err error) {
@@ -95,7 +107,7 @@ func (f *flow) signedBy(ctx context.Context, rc releaseCommit, onCut bool) (sign
 	if p.SignedByGitHub {
 		return "", nil
 	}
-	signers, err := f.mainSigners()
+	signers, err := f.releaseSigners()
 	if err != nil {
 		return "", err
 	}
@@ -106,7 +118,7 @@ func (f *flow) signedBy(ctx context.Context, rc releaseCommit, onCut bool) (sign
 			}
 		}
 	}
-	return refuse(fmt.Sprintf(", by the key %q, which main's %s does not list", p.KeyID, signersPath))
+	return refuse(fmt.Sprintf(", by the key %q, which neither %s nor %s of main lists", p.KeyID, signersPath, releaseSignersPath))
 }
 
 // findCut finds the release commit waiting on version's cut branch, proven
@@ -210,7 +222,7 @@ func (f *flow) dropCut(ctx context.Context, version string) error {
 // operator's machine it first closes the pull requests opened from it, with
 // one comment naming the commit that landed in their place.
 func (f *flow) retireCut(ctx context.Context, rc releaseCommit) error {
-	if f.operator != nil {
+	if f.operator != nil && !f.operator.ci {
 		pulls, err := f.gh.OpenPullsOf(ctx, cutBranch(rc.Version))
 		if err != nil {
 			return fmt.Errorf("list %s's pull requests: %w", cutBranch(rc.Version), err)

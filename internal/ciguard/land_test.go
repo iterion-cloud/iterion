@@ -1987,6 +1987,13 @@ func TestLandSignsWithAKeyMainLists(t *testing.T) {
 		w.onMain(map[string]string{"scripts/ci/main-signers": "# " + w.key + " retired\n" + strings.Repeat("A", 40) + " another\n"})
 		refused(t, w, "does not list the key "+w.key)
 	})
+	t.Run("a key main lists for releases alone", func(t *testing.T) {
+		w := newLandWorld(t)
+		other := gittest.NewSigningKey(t, w.gnupg, "iterion test two <test@iterion.invalid>")
+		w.onMain(map[string]string{"scripts/ci/release-signers": other + " iterion release\n"})
+		gittest.Run(t, w.work, "config", "user.signingkey", other)
+		refused(t, w, "does not list the key "+other)
+	})
 	t.Run("a committer the key does not name", func(t *testing.T) {
 		w := newLandWorld(t)
 		gittest.Run(t, w.work, "config", "user.email", "someone@iterion.invalid")
@@ -2257,21 +2264,31 @@ func TestLandIgnoresTheOperatorsGitTastes(t *testing.T) {
 	}
 }
 
-// TestMainSignersListsWholeFingerprints: a short key id, or a line the script
-// would never match, lists nothing.
-func TestMainSignersListsWholeFingerprints(t *testing.T) {
+// TestSignersListWholeFingerprints: a short key id, or a line no reader would
+// ever match, lists nothing. A key of releases alone that main-signers listed
+// too would sign every commit of main.
+func TestSignersListWholeFingerprints(t *testing.T) {
 	line := regexp.MustCompile(`^[0-9A-F]{40}( .+)?$`)
-	n := 0
-	for _, l := range strings.Split(strings.TrimSuffix(string(mustRead(t, "../../scripts/ci/main-signers")), "\n"), "\n") {
-		if strings.HasPrefix(l, "#") {
-			continue
+	listed, every := map[string]string{}, 0
+	for _, file := range []string{"scripts/ci/main-signers", "scripts/ci/release-signers"} {
+		for _, l := range strings.Split(strings.TrimSuffix(string(mustRead(t, "../../"+file)), "\n"), "\n") {
+			if strings.HasPrefix(l, "#") {
+				continue
+			}
+			if !line.MatchString(l) {
+				t.Errorf("%s: %q is not a 40-digit fingerprint and a name", file, l)
+				continue
+			}
+			if other := listed[l[:40]]; other != "" {
+				t.Errorf("%s and %s list %s", other, file, l[:40])
+			}
+			listed[l[:40]] = file
+			if file == "scripts/ci/main-signers" {
+				every++
+			}
 		}
-		if !line.MatchString(l) {
-			t.Errorf("scripts/ci/main-signers: %q is not a 40-digit fingerprint and a name", l)
-		}
-		n++
 	}
-	if n == 0 {
+	if every == 0 {
 		t.Error("scripts/ci/main-signers lists no key: nothing can land")
 	}
 }

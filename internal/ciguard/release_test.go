@@ -125,9 +125,9 @@ func TestReleaseRunsNeverOverlap(t *testing.T) {
 // The automatic release rule (#3741): a release follows a green HEAVY run of
 // 🧪 Tests on main, at most once a day, for the commit that run proved.
 const (
-	// The five jobs: reconcile, reconcile-tag and publish write and run
-	// main's helper only (reconcile-tag and publish with the release app's
-	// token); gate reads and runs main's scripts and helper; prepare runs
+	// The six jobs: reconcile, reconcile-tag, publish and sign write and run
+	// main's helper only (all but reconcile with the release app's token, sign
+	// with the release key too); gate reads and runs main's scripts and helper; prepare runs
 	// release-it and is untrusted by design (ADR-187).
 	reconcileJob    = "reconcile"
 	reconcileTagJob = "reconcile-tag"
@@ -247,8 +247,8 @@ func TestTheTrustedJobsArePinnedExactly(t *testing.T) {
 	}
 	pin := yamlValue(t, mustRead(t, filepath.Join(releasePinsDir, "version.yml"))).(map[string]any)
 	jobs := doc["jobs"].(map[string]any)
-	if got := slices.Sorted(maps.Keys(jobs)); !slices.Equal(got, []string{releaseGateJob, prepareJob, publishJob, reconcileJob, reconcileTagJob}) {
-		t.Errorf("version.yml's jobs are %v, want exactly gate, prepare, publish, reconcile and reconcile-tag", got)
+	if got := slices.Sorted(maps.Keys(jobs)); !slices.Equal(got, []string{releaseGateJob, prepareJob, publishJob, reconcileJob, reconcileTagJob, signJobID}) {
+		t.Errorf("version.yml's jobs are %v, want exactly gate, prepare, publish, reconcile, reconcile-tag and sign", got)
 	}
 	top := map[string]any{}
 	for k, v := range doc {
@@ -770,7 +770,7 @@ func TestTheReleaseChainRunsPastASkippedReconcileTag(t *testing.T) {
 			}
 		}
 	}
-	for _, want := range []string{releaseGateJob, prepareJob, publishJob} {
+	for _, want := range []string{releaseGateJob, prepareJob, publishJob, signJobID} {
 		if !downstream[want] {
 			t.Fatalf("%s is not downstream of %s: the chain this guard reads changed", want, reconcileTagJob)
 		}
@@ -785,8 +785,8 @@ func TestTheReleaseChainRunsPastASkippedReconcileTag(t *testing.T) {
 		t.Fatal(err)
 	}
 	str := func(v any) string { s, _ := v.(string); return s }
-	order := []string{reconcileJob, reconcileTagJob, releaseGateJob, prepareJob, publishJob}
-	bad, publishes, scenarios := 0, 0, 0
+	order := []string{reconcileJob, reconcileTagJob, releaseGateJob, prepareJob, publishJob, signJobID}
+	bad, publishes, signs, scenarios := 0, 0, 0, 0
 	for _, r := range []string{"success", "failure", "skipped"} {
 		for _, tags := range []string{"", "v1.2.3"} {
 			for _, tagJob := range []string{"success", "failure", "cancelled"} {
@@ -794,11 +794,20 @@ func TestTheReleaseChainRunsPastASkippedReconcileTag(t *testing.T) {
 					for _, base := range []string{"", "abc"} {
 						for _, prep := range []string{"success", "failure"} {
 							for _, version := range []string{"", "1.2.4"} {
-								for _, cancelled := range []bool{false, true} {
+								// The last job's own cases: whether publish
+								// ends well, a cut that waits, a cancelled run.
+								for last := range 8 {
+									pub, waiting, cancelled := "success", "", last&4 != 0
+									if last&1 != 0 {
+										pub = "failure"
+									}
+									if last&2 != 0 {
+										waiting = "1.2.4"
+									}
 									scenarios++
-									outcome := map[string]string{reconcileJob: r, reconcileTagJob: tagJob, releaseGateJob: gate, prepareJob: prep, publishJob: "success"}
+									outcome := map[string]string{reconcileJob: r, reconcileTagJob: tagJob, releaseGateJob: gate, prepareJob: prep, publishJob: pub, signJobID: "success"}
 									outs := map[string]map[string]any{
-										reconcileJob:   {"tags": tags, "branch": "main"},
+										reconcileJob:   {"tags": tags, "waiting": waiting, "branch": "main"},
 										releaseGateJob: {"base": base},
 										prepareJob:     {"version": version},
 									}
@@ -846,14 +855,18 @@ func TestTheReleaseChainRunsPastASkippedReconcileTag(t *testing.T) {
 										prepareJob:      up && gate == "success" && base != "",
 										publishJob:      up && gate == "success" && base != "" && prep == "success" && version != "",
 									}
+									want[signJobID] = !cancelled && r == "success" && (waiting != "" || (want[publishJob] && pub == "success"))
 									if ran[publishJob] {
 										publishes++
+									}
+									if ran[signJobID] {
+										signs++
 									}
 									for _, job := range order[1:] {
 										if ran[job] != want[job] {
 											bad++
 											if bad <= 5 {
-												t.Errorf("reconcile %s (tags %q), reconcile-tag %s, gate %s (base %q), prepare %s (version %q), cancelled %v: %s runs=%v, want %v", r, tags, tagJob, gate, base, prep, version, cancelled, job, ran[job], want[job])
+												t.Errorf("reconcile %s (tags %q), reconcile-tag %s, gate %s (base %q), prepare %s (version %q), publish %s, waiting %q, cancelled %v: %s runs=%v, want %v", r, tags, tagJob, gate, base, prep, version, pub, waiting, cancelled, job, ran[job], want[job])
 											}
 										}
 									}
@@ -865,7 +878,7 @@ func TestTheReleaseChainRunsPastASkippedReconcileTag(t *testing.T) {
 			}
 		}
 	}
-	if bad > 0 || publishes == 0 {
-		t.Errorf("%d of %d scenarios' job decisions are wrong, publish ran in %d: the release must be cut exactly when every job before it proved its part", bad, scenarios, publishes)
+	if bad > 0 || publishes == 0 || signs == 0 {
+		t.Errorf("%d of %d scenarios' job decisions are wrong, publish ran in %d and sign in %d: the release must be cut exactly when every job before it proved its part, and signed whenever a cut waits", bad, scenarios, publishes, signs)
 	}
 }

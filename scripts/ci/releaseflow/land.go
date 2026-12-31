@@ -16,8 +16,15 @@ import (
 	"github.com/gofrs/flock"
 )
 
-// operator is what land has beyond a workflow's run: the machine that signs.
+// operator is what land and sign have beyond a workflow's other jobs: a key.
 type operator struct {
+	// ci is the sign job (signJob), not the operator's machine: no other
+	// release run is under way beside it, and it holds no permission on pull
+	// requests.
+	ci bool
+	// auth is the http.extraheader value the push goes with, in place of the
+	// checkout's own; empty on the operator's machine.
+	auth string
 	// lock is the file land.sh locks while it pushes main.
 	lock string
 	// lockWait bounds the wait for it.
@@ -65,6 +72,12 @@ func (f *flow) land(ctx context.Context, want string) error {
 	if err != nil {
 		return err
 	}
+	return f.landPending(ctx, version, base)
+}
+
+// landPending lands version's cut, pending on base, or finishes the release
+// once it landed.
+func (f *flow) landPending(ctx context.Context, version, base string) error {
 	if done, err := f.settled(ctx, version); err != nil || done {
 		return err
 	}
@@ -114,8 +127,12 @@ func (f *flow) land(ctx context.Context, want string) error {
 
 // noReleaseRun refuses beside a run of version.yml: they go one at a time,
 // and their first job finishes pending releases, so two writers could both
-// dispatch a stage.
+// dispatch a stage. The sign job is such a run itself, and the others wait for
+// its end.
 func (f *flow) noReleaseRun(ctx context.Context) error {
+	if f.operator.ci {
+		return nil
+	}
 	running, err := f.gh.UnfinishedRuns(ctx, filepath.Base(releaseWorkflow))
 	if err != nil {
 		return err
@@ -270,7 +287,7 @@ func (f *flow) stillWaits(ctx context.Context, cut releaseCommit) error {
 		return err
 	}
 	if line.SHA != cut.Parent {
-		return fmt.Errorf("v%s was cut on %s, and %s is at %q: the cut is stale — the next release run drops it, and a release is cut again after the next green heavy run, or by a dispatch of %s", cut.Version, cut.Parent, cut.Branch, line.SHA, releaseWorkflow)
+		return fmt.Errorf("v%s was cut on %s, and %s is at %q: %w — the next release run drops it, and a release is cut again after the next green heavy run, or by a dispatch of %s", cut.Version, cut.Parent, cut.Branch, line.SHA, errStale, releaseWorkflow)
 	}
 	for _, r := range []struct{ ref, want string }{
 		{pendingRef(cut.Version), cut.Parent},
@@ -374,7 +391,7 @@ func carriedOver(raw string) string {
 // forges can verify it: the signature is good, main lists the key, and the
 // key names the committer's email — land.sh's `sign` conditions — and the
 // key is the primary one, whose id is the one GitHub reports and adoption
-// looks up in main-signers.
+// looks up in main's lists.
 func (f *flow) acceptedSigner(sha string) (string, error) {
 	out, err := f.git.line("log", "-1", "--format=%G? %GP %GF %ce", sha)
 	if err != nil {
@@ -387,15 +404,15 @@ func (f *flow) acceptedSigner(sha string) (string, error) {
 		return "", fmt.Errorf("the signature of %s does not verify here (git reads it as %q)", sha, out)
 	}
 	primary, used, email := fields[1], fields[2], fields[3]
-	signers, err := f.mainSigners()
+	signers, err := f.releaseSigners()
 	if err != nil {
 		return "", err
 	}
 	if !slices.Contains(signers, primary) {
-		return "", fmt.Errorf("main's %s does not list the key %s", signersPath, primary)
+		return "", fmt.Errorf("main's %s does not list the key %s, nor does %s", signersPath, primary, releaseSignersPath)
 	}
 	if used != primary {
-		return "", fmt.Errorf("the subkey %s of %s signed, and GitHub reports the id of the key that signed, while main's %s lists primary keys: sign with the primary one (git config user.signingkey '%s!')", used, primary, signersPath, primary)
+		return "", fmt.Errorf("the subkey %s of %s signed, and GitHub reports the id of the key that signed, while main lists primary keys: sign with the primary one (git config user.signingkey '%s!')", used, primary, primary)
 	}
 	return primary, f.namesEmail(primary, email)
 }
@@ -422,8 +439,8 @@ func (f *flow) namesEmail(fpr, email string) error {
 	return fmt.Errorf("the key %s has no valid user id for the committer's email %s", fpr, email)
 }
 
-// signTag writes the annotated tag object of rc, signed by the operator, and
-// returns it; no local ref stays on it.
+// signTag writes the annotated tag object of rc, signed by the key at hand,
+// and returns it; no local ref stays on it.
 func (f *flow) signTag(rc releaseCommit) (string, error) {
 	ref := "refs/tags/" + rc.tag()
 	if _, err := f.git.runAs(nil, tagMessage(rc.Version), "tag", "-s", "--cleanup=verbatim", "-F", "-", rc.tag(), rc.SHA); err != nil {
@@ -444,7 +461,7 @@ func (f *flow) signTag(rc releaseCommit) (string, error) {
 	if msg, _, _ = strings.Cut(msg, "-----BEGIN PGP SIGNATURE-----"); msg != tagMessage(rc.Version) {
 		return "", fmt.Errorf("the tag object %s does not carry %s's message", obj, rc.tag())
 	}
-	signers, err := f.mainSigners()
+	signers, err := f.releaseSigners()
 	if err != nil {
 		return "", err
 	}
@@ -460,7 +477,7 @@ func (f *flow) signTag(rc releaseCommit) (string, error) {
 			return obj, nil
 		}
 	}
-	return "", fmt.Errorf("the tag's signature is by no key main's %s lists: %s", signersPath, strings.TrimSpace(status.String()))
+	return "", fmt.Errorf("the tag's signature is by no key main's %s or %s lists: %s", signersPath, releaseSignersPath, strings.TrimSpace(status.String()))
 }
 
 // refUpdate moves a ref from Old, "" for a ref that must not exist, to New.
@@ -500,7 +517,11 @@ func (f *flow) push(ctx context.Context, updates []refUpdate, still func() error
 	for _, u := range updates {
 		args = append(args, u.spec())
 	}
-	cmd := f.git.cmd(args...)
+	as := f.git
+	if f.operator.auth != "" {
+		as.auth = f.operator.auth
+	}
+	cmd := as.cmd(args...)
 	cmd.Env = append(cmd.Env, "LC_ALL=C") // refusedPush reads git's English
 	out, perr := cmd.CombinedOutput()
 	if perr == nil {

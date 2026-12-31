@@ -939,7 +939,7 @@ func TestTheReleaseTagIsWrittenWithTheReleaseAppsToken(t *testing.T) {
 		if err := f.reconcile(context.Background(), &out); err != nil {
 			t.Fatalf("reconcile without the app's token: %v\n%s", err, log)
 		}
-		if out.String() != "tags=v1.1.0\n" {
+		if out.String() != "tags=v1.1.0\nwaiting=\n" {
 			t.Errorf("reconcile printed %q, want the deferred tag", out.String())
 		}
 		if refAt(w, "tags/v1.1.0") != "" || w.gh.jobTokenTags != 0 || len(w.gh.dispatched) != 0 || refAt(w, doneRef("1.1.0")) != "" || refAt(w, pendingRef("1.1.0")) == "" {
@@ -950,7 +950,7 @@ func TestTheReleaseTagIsWrittenWithTheReleaseAppsToken(t *testing.T) {
 		if err := f.reconcile(context.Background(), &out); err != nil {
 			t.Fatalf("reconcile with the app's token: %v\n%s", err, log)
 		}
-		if out.String() != "tags=\n" || refAt(w, "tags/v1.1.0") == "" || refAt(w, doneRef("1.1.0")) == "" || refAt(w, pendingRef("1.1.0")) != "" {
+		if out.String() != "tags=\nwaiting=\n" || refAt(w, "tags/v1.1.0") == "" || refAt(w, doneRef("1.1.0")) == "" || refAt(w, pendingRef("1.1.0")) != "" {
 			t.Errorf("reconcile-tag printed %q, tag %q, done %q, pending %q: want the release finished", out.String(), refAt(w, "tags/v1.1.0"), refAt(w, doneRef("1.1.0")), refAt(w, pendingRef("1.1.0")))
 		}
 	})
@@ -967,7 +967,7 @@ func TestTheReleaseTagIsWrittenWithTheReleaseAppsToken(t *testing.T) {
 		if err := f.reconcile(context.Background(), &out); err != nil {
 			t.Fatalf("reconcile: %v\n%s", err, log)
 		}
-		if out.String() != "tags=\n" || refAt(w, doneRef("1.1.0")) == "" {
+		if out.String() != "tags=\nwaiting=\n" || refAt(w, doneRef("1.1.0")) == "" {
 			t.Errorf("printed %q, done %q: a tagged release finishes without the app's token", out.String(), refAt(w, doneRef("1.1.0")))
 		}
 	})

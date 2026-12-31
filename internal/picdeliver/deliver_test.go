@@ -18,8 +18,9 @@ import (
 const scriptEnvVar = "PICDELIVER_SCRIPT"
 
 const (
-	signersFile = "scripts/ci/main-signers"
-	mainRef     = "refs/heads/main"
+	signersFile   = "scripts/ci/main-signers"
+	releasersFile = "scripts/ci/release-signers"
+	mainRef       = "refs/heads/main"
 )
 
 func script(t *testing.T) string {
@@ -80,6 +81,7 @@ func newFixture(t *testing.T) *fixture {
 		gittest.Run(t, dir, "remote", "add", "pic", f.pic)
 	}
 	f.write(signersFile, "# The accepted keys.\n"+f.key+" the operator\n")
+	f.write(releasersFile, "# Those of releases alone.\n")
 	f.commit("c1", "-S"+f.key)
 	f.tag("v1", "-s", "-u", f.key)
 	f.publish()
@@ -240,6 +242,66 @@ func TestDeliversTheSameCommitsAndTags(t *testing.T) {
 	f.git(f.pic, "rev-parse", "refs/tags/theirs")
 }
 
+// releaser makes CI's key, which main lists for releases alone, and has it
+// commit and tag from now on.
+func (f *fixture) releaser() string {
+	f.t.Helper()
+	const email = "release@iterion.invalid"
+	key := gittest.NewSigningKey(f.t, f.gpg, "iterion release <"+email+">")
+	f.write(releasersFile, "# Those of releases alone.\n"+key+" iterion release\n")
+	f.commit("the release key", "-S"+f.key)
+	f.email = email
+	return key
+}
+
+// TestDeliversTheReleasesCISigns: a release commit and its tag under the
+// release key, whether the tag comes along or not.
+func TestDeliversTheReleasesCISigns(t *testing.T) {
+	t.Parallel()
+	for _, args := range [][]string{{"--push"}, {"--push", "--no-tags"}} {
+		f := newFixture(t)
+		key := f.releaser()
+		release := f.commit("chore: release v1.2.0", "-S"+key)
+		f.tag("v1.2.0", "-s", "-u", key)
+		f.email = ""
+		f.commit("c3", "-S"+f.key)
+		f.publish()
+		res := f.deliver(nil, args...)
+		if res.code != 0 || f.git(f.pic, "rev-parse", "main~1") != release {
+			t.Errorf("%v: exit %d, the PIC's main is %s\nstdout: %s\nstderr: %s", args, res.code, f.git(f.pic, "log", "--oneline", "main"), res.stdout, res.stderr)
+		}
+		if len(args) == 1 {
+			f.same(res)
+		}
+	}
+}
+
+// TestDeliversARetractedRelease: docs/merge-policy.md's retraction deletes the
+// tag and leaves the commit on main and the marker on the tag object.
+func TestDeliversARetractedRelease(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	key := f.releaser()
+	f.commit("chore: release v1.2.0", "-S"+key)
+	f.git(f.dev, "update-ref", "refs/tags/releaseflow-retracted-v1.2.0", f.tag("v1.2.0", "-s", "-u", key))
+	f.git(f.dev, "tag", "-d", "v1.2.0")
+	f.publish()
+	f.same(f.deliver(nil, "--push"))
+}
+
+// TestAMarkerNeverHidesTheTag: anybody may write a marker, on anything; the
+// release whose tag stands is read by its tag.
+func TestAMarkerNeverHidesTheTag(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	key := f.releaser()
+	f.commit("chore: release v1.2.0", "-S"+key)
+	f.tag("v1.2.0", "-s", "-u", key)
+	f.git(f.dev, "update-ref", "refs/tags/releaseflow-retracted-v1.2.0", "main~1")
+	f.publish()
+	f.same(f.deliver(nil, "--push"))
+}
+
 func TestRefusesWhatThePICCannotVerify(t *testing.T) {
 	t.Parallel()
 	const stranger = "stranger <stranger@iterion.invalid>"
@@ -267,6 +329,41 @@ func TestRefusesWhatThePICCannotVerify(t *testing.T) {
 		}},
 		{"commit by a key nobody listed", "which " + signersFile + " does not list", func(f *fixture) {
 			f.commit("c2", "-S"+gittest.NewSigningKey(f.t, f.gpg, stranger))
+		}},
+		{"commit by the release key", "a key for releases alone, and no release tag names it", func(f *fixture) {
+			f.commit("c2", "-S"+f.releaser())
+		}},
+		{"commit by the release key that a release tag names", "a key for releases alone, and no release tag names it", func(f *fixture) {
+			key := f.releaser()
+			f.commit("c2", "-S"+key)
+			f.tag("v1.2.0", "-s", "-u", key)
+		}},
+		{"release commit by the release key with no tag", "a key for releases alone, and no release tag names it", func(f *fixture) {
+			f.commit("chore: release v1.2.0", "-S"+f.releaser())
+		}},
+		{"release commit by the release key, a bare marker on it", "a key for releases alone, and no release tag names it", func(f *fixture) {
+			f.git(f.dev, "update-ref", "refs/tags/releaseflow-retracted-v1.2.0", f.commit("chore: release v1.2.0", "-S"+f.releaser()))
+		}},
+		{"release commit by the release key, a marker on an unsigned tag", "a key for releases alone, and no release tag names it", func(f *fixture) {
+			f.commit("chore: release v1.2.0", "-S"+f.releaser())
+			f.git(f.dev, "update-ref", "refs/tags/releaseflow-retracted-v1.2.0", f.tag("v1.2.0", "-a"))
+			f.git(f.dev, "tag", "-d", "v1.2.0")
+		}},
+		{"release commit by the release key, a marker on another version's tag", "a key for releases alone, and no release tag names it", func(f *fixture) {
+			key := f.releaser()
+			f.commit("chore: release v1.2.0", "-S"+key)
+			f.git(f.dev, "update-ref", "refs/tags/releaseflow-retracted-v1.2.0", f.tag("v1.3.0", "-s", "-u", key))
+			f.git(f.dev, "tag", "-d", "v1.3.0")
+		}},
+		{"release commit by the release key, its tag on another", "a key for releases alone, and no release tag names it", func(f *fixture) {
+			key := f.releaser()
+			f.tag("v1.2.0", "-s", "-u", key)
+			f.commit("chore: release v1.2.0", "-S"+key)
+		}},
+		{"release commit by the release key, another version's tag on it", "a key for releases alone, and no release tag names it", func(f *fixture) {
+			key := f.releaser()
+			f.commit("chore: release v1.2.0", "-S"+key)
+			f.tag("v1.3.0", "-s", "-u", key)
 		}},
 		{"commit by a key the keyring lacks", "signed by a key this keyring lacks", func(f *fixture) {
 			away := gittest.GPGHome(f.t)
