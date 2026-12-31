@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -70,6 +69,9 @@ func printGatewayModels(p *cli.Printer, models []gatewayadmin.GatewayModelView) 
 		switch {
 		case m.CertifiedAt != nil:
 			certified = m.CertifiedAt.Local().Format("2006-01-02")
+			if m.Certification != nil && m.Certification.State == catalog.CertificationRuns {
+				certified += ", " + m.Certification.State
+			}
 		case m.Certification != nil:
 			certified = m.Certification.State
 		}
@@ -371,7 +373,7 @@ nothing until another certification passes, even if it is on.`,
 			}
 			if allowed == "" {
 				if m.CertificationCost == nil {
-					return errors.New("the instance does not say what it may cost: the model passed a certification already, or cannot pass one as it is")
+					return fmt.Errorf("it cannot be certified as it is: %s", m.Uncertifiable)
 				}
 				return fmt.Errorf("it may cost up to %s: run it again with --max-cost %s", euros(*m.CertificationCost), strings.TrimSuffix(euros(*m.CertificationCost), " €"))
 			}

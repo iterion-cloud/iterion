@@ -48,7 +48,7 @@ func NewClient(cfg Config, modelID string, strict bool) (api.APIClient, error) {
 	}
 	client, err := openaiprovider.New().NewClient(api.ProviderConfig{
 		APIKey:              cfg.APIKey,
-		BaseURL:             cfg.BaseURL,
+		BaseURL:             cfg.root(),
 		Model:               modelID,
 		OpenAIWireAPI:       api.OpenAIWireChat,
 		OpenAIStreamUsage:   true,

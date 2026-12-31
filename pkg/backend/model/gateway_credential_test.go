@@ -46,9 +46,9 @@ func TestResolveWithContext_GatewayCredentialAndAmbientRefusal(t *testing.T) {
 	const (
 		decoyURL  = "https://decoy-gw.example/pod"
 		decoyKey  = "sk-pod-decoy"
-		credURL   = "https://tenant-gw.example/v1"
+		credURL   = "https://tenant-gw.example/team"
 		credKey   = "sk-tenant-gw"
-		pinnedURL = "https://pinned-gw.example/v1"
+		pinnedURL = "https://pinned-gw.example/team"
 		pinnedKey = "sk-pinned-gw"
 	)
 	cases := []struct {

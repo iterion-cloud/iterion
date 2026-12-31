@@ -37,7 +37,10 @@ func (g *catalogInstance) view() gatewayadmin.GatewayCatalogView {
 		Models: []gatewayadmin.GatewayModelView{
 			{Name: "deep", Rev: 8, Provider: "scw", Upstream: "deep-v4", Window: 4000, MaxOutput: 1000, OutputField: "max_completion_tokens", Efforts: []string{"low"}, Images: true,
 				AllowanceBase: 100, AllowancePerItem: 5, InputPrice: &in, CachedPrice: &cached, OutputPrice: &out, Lacks: []string{"not_certified"}, CertificationCost: &cost, SuspendedBy: "a7", SuspendedTimes: 3},
-			{Name: "on", Rev: 9, Enabled: true, Provider: "scw", CertifiedAt: &at},
+			{Name: "on", Rev: 9, Enabled: true, Provider: "scw", CertifiedAt: &at, CertificationCost: &cost,
+				Certification: &gatewayadmin.GatewayCertificationView{State: "running", Current: true, StartedAt: at}},
+			{Name: "large", Rev: 2, Provider: "scw", Uncertifiable: "a window of 9000000 tokens cannot be proved", CertifiedAt: &at,
+				Certification: &gatewayadmin.GatewayCertificationView{State: "passed", Current: true, StartedAt: at}},
 		},
 	}
 	if g.ends != "" {
@@ -124,7 +127,8 @@ func TestRemoteGatewayCatalog_WhatIsNotClearWritesNothing(t *testing.T) {
 	for args, why := range map[string]string{
 		"rate dear": "is not a rate", "rate -1": "", "provider": "", "provider scw --on --off": "", "provider scw --orgs o1 --all-orgs": "",
 		"provider scw --key-from-env NOT_THERE_AT_ALL": "", "model on nothing": "no model", "model set deep --input lots": "--input",
-		"model certify deep": "up to 0.123456 €: run it again with --max-cost 0.123456", "model certify on": "passed a certification already", "model certify deep --max-cost x": "--max-cost",
+		"model certify deep": "up to 0.123456 €: run it again with --max-cost 0.123456", "model certify on": "up to 0.123456 €", "model certify large": "it cannot be certified as it is: a window of 9000000 tokens cannot be proved",
+		"model certify deep --max-cost x": "--max-cost",
 	} {
 		if writes, _, err := runGatewayCatalog(t, "", strings.Fields(args)...); err == nil || len(writes) > 0 || !strings.Contains(err.Error(), why) {
 			t.Errorf("%s: %q, %v", args, writes, err)
@@ -137,10 +141,13 @@ func TestRemoteGatewayCatalog_ShowsWhatAModelLacks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"1.17, since 2026-12-30", "scw", "…0042", "o1", "deep-v4", "0.40 €", "0.00 €", "1.60 €", "not_certified", "running", "unknown", "2026-12-30"} {
+	for _, want := range []string{"1.17, since 2026-12-30", "scw", "…0042", "o1", "deep-v4", "0.40 €", "0.00 €", "1.60 €", "not_certified", "running", "unknown", "2026-12-30, running"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in\n%s", want, out)
 		}
+	}
+	if strings.Contains(out, ", passed") {
+		t.Errorf("a certification that is over is shown twice:\n%s", out)
 	}
 }
 

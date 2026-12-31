@@ -26,8 +26,8 @@ import (
 // compose file, not for iterion: they configure the deployment, exactly like
 // OPENAI_BASE_URL does.
 const (
-	// BaseURLEnv names the gateway root (no trailing /v1 required; the OpenAI
-	// provider appends its own paths).
+	// BaseURLEnv names the gateway, by its root or by the address an SDK takes,
+	// which ends in /v1 (Config.root).
 	BaseURLEnv = "OPENAI_COMPATIBLE_BASE_URL"
 	// APIKeyEnv authenticates the gateway, and is REQUIRED. The one client
 	// this package builds is claw's OpenAI provider, which refuses an empty
@@ -62,6 +62,21 @@ const plantedPairRemedy = "export it in the environment the deployment runs with
 type Config struct {
 	BaseURL string
 	APIKey  string
+}
+
+// root is the address the client appends /v1/chat/completions to: BaseURL without the
+// "/v1" that ends it as an SDK takes it. It drops one, so that a gateway whose own root
+// ends in /v1 is still named, by both; BaseURL stays as it was written, because a
+// sandbox is handed it and reads it again. ValidateSyntax comes first: it refuses what
+// is no address.
+func (c Config) root() string {
+	scheme, rest, ok := strings.Cut(c.BaseURL, "://")
+	host, path, _ := strings.Cut(rest, "/")
+	if !ok || strings.ContainsAny(rest, "?#") {
+		return c.BaseURL
+	}
+	path = strings.TrimSuffix(strings.TrimRight("/"+path, "/"), "/v1")
+	return scheme + "://" + host + strings.TrimRight(path, "/")
 }
 
 // FromEnv reads the gateway config through get (os.Getenv, or a test's map).
@@ -175,7 +190,7 @@ func (c Config) ValidateSyntax() error {
 	if u.User != nil {
 		return fmt.Errorf("openai_compatible: %s must not embed credentials — set "+APIKeyEnv+" instead", BaseURLEnv)
 	}
-	if u.RawQuery != "" || u.Fragment != "" {
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return fmt.Errorf("openai_compatible: %s must not carry a query or fragment", BaseURLEnv)
 	}
 	return nil

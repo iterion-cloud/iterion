@@ -104,9 +104,12 @@ function ModelRow({ m, list, confirm, onEdit }: RowProps & { m: GatewayModel }) 
     if (sure) await list.run(() => switchGatewayModel(m, false));
   };
   const certify = async (most: number) => {
+    const again = m.certified_at
+      ? " Its certification stands meanwhile. If a call uses more than what is held for it, the model loses it, and cannot serve before another one passes."
+      : "";
     const sure = await confirm({
-      title: `Certify ${m.name}?`,
-      message: `It sends some 500 calls to ${m.provider}, to prove that no call can cost more than the gateway holds for it. The provider bills them, up to ${formatEuros(most)}, and no budget of the gateway counts them.`,
+      title: `Certify ${m.name}${m.certified_at ? " again" : ""}?`,
+      message: `It sends some 500 calls to ${m.provider}, to prove that no call can cost more than the gateway holds for it. The provider bills them, up to ${formatEuros(most)} if no call does, and no budget of the gateway counts them.${again}`,
       confirmLabel: `Spend up to ${formatEuros(most)}`,
     });
     if (sure) await list.run(() => certifyGatewayModel(m, most));
@@ -154,7 +157,14 @@ function ModelRow({ m, list, confirm, onEdit }: RowProps & { m: GatewayModel }) 
           <Button size="sm" aria-label={`Put ${m.name} back in service`} disabled={list.busy} onClick={() => void putBack()}>Put back</Button>
         )}
         {cost !== undefined && (
-          <Button size="sm" aria-label={`Certify ${m.name}`} disabled={list.busy || running} onClick={() => void certify(cost)}>Certify</Button>
+          <Button
+            size="sm"
+            aria-label={`Certify ${m.name}${m.certified_at ? " again" : ""}`}
+            disabled={list.busy || running}
+            onClick={() => void certify(cost)}
+          >
+            {m.certified_at ? "Certify again" : "Certify"}
+          </Button>
         )}
         {m.enabled ? (
           <Button size="sm" aria-label={`Turn ${m.name} off`} disabled={list.busy} onClick={() => void turnOff()}>Turn off</Button>
@@ -188,7 +198,7 @@ function Certification({ m, c }: { m: GatewayModel; c?: GatewayCertification }) 
       {m.certified_at && <p className="text-xs text-success-fg">Certified {formatDateTime(m.certified_at)}</p>}
       {/* The last run says nothing of a model that changed since, and a passed one is the line above. */}
       {m.uncertifiable ? (
-        <p className="break-words text-xs text-warning-fg">It cannot be certified as it is: {m.uncertifiable}.</p>
+        <p className="break-words text-xs text-warning-fg">It cannot be certified {m.certified_at && "again "}as it is: {m.uncertifiable}.</p>
       ) : c && !c.current ? (
         <p className="text-xs text-fg-muted">
           Changed since its last certification, which cost {c.state === "interrupted" && "at least "}{formatEuros(c.spent)}.

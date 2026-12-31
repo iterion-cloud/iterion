@@ -47,6 +47,7 @@ func TestConfigHost(t *testing.T) {
 		"http://[2001:db8::1]:4000":        "2001:db8::1",
 		"http://host.docker.internal:4000": "host.docker.internal",
 		"https://gw.example.com/v1?x=1":    "",
+		"https://gw.example.com/v1?":       "",
 		"ftp://gw.example.com":             "",
 		"https://user:pw@gw.example.com":   "",
 		"gw.example.com":                   "",
@@ -150,6 +151,48 @@ func TestNewClient_RefusesARedirect(t *testing.T) {
 	}
 	if !strings.Contains(refused.Error(), BaseURLEnv) {
 		t.Errorf("refusal %q does not say which variable to fix", refused.Error())
+	}
+}
+
+// An address is often copied with its /v1, which the client appends itself. A gateway
+// whose root ends in /v1 is named by both.
+func TestNewClient_AnAddressMayEndInV1(t *testing.T) {
+	var asked string
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = r.URL.Path
+		w.WriteHeader(http.StatusTeapot)
+	}))
+	defer gw.Close()
+	for path, want := range map[string]string{
+		"":               "/v1/chat/completions",
+		"/v1":            "/v1/chat/completions",
+		"/v1/":           "/v1/chat/completions",
+		"/team/v1/v1":    "/team/v1/v1/chat/completions",
+		"/team//v1//":    "/team/v1/chat/completions",
+		"/team%2Fa/v1":   "/team/a/v1/chat/completions",
+		"/litellm/v1":    "/litellm/v1/chat/completions",
+		"/café/v1":       "/café/v1/chat/completions",
+		"/apiv1":         "/apiv1/v1/chat/completions",
+		"/v1/deployment": "/v1/deployment/v1/chat/completions",
+	} {
+		cfg, err := FromEnv(mapGet(map[string]string{BaseURLEnv: gw.URL + path, APIKeyEnv: "k"}))
+		if err != nil || cfg.BaseURL != gw.URL+path { // a sandbox reads it a second time
+			t.Fatalf("%q was read as %q, %v", path, cfg.BaseURL, err)
+		}
+		client, err := NewClient(cfg, "mymodel", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		asked = ""
+		if _, err := client.StreamResponse(t.Context(), req()); err == nil || asked != want {
+			t.Errorf("%q: asked %q, want %q (%v)", path, asked, want, err)
+		}
+	}
+	// A host is no path, and what ValidateSyntax refuses is left as it is.
+	for _, base := range []string{"https://v1", "https://gw.example.com?x=/v1", "https://gw.example.com/litellm?x=/v1", "https://gw.example.com#/v1", "https://gw.example.com/v1?", "ftp:/v1", "/v1"} {
+		if got := (Config{BaseURL: base}).root(); got != base {
+			t.Errorf("%q became %q", base, got)
+		}
 	}
 }
 

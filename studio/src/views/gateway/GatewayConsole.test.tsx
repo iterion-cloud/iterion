@@ -163,6 +163,24 @@ describe("a model", () => {
     await waitFor(() => expect(writes).toEqual([["POST", "/api/gateway/models/certify", { name: "deep", rev: 5, most: 1_230_000 }]]));
   });
 
+  it("that passed is certified again, once somebody knows what it may lose", async () => {
+    const at = "2026-12-29T10:00:00Z";
+    catalog.models = [
+      model({ enabled: true, certified_at: at, certification_cost: 1_230_000 }),
+      model({ name: "unpriced", lacks: ["price_missing"], certified_at: at, uncertifiable: "a price is unknown" }),
+      model({ name: "never", lacks: ["not_certified"], certification_cost: 1e6 }),
+    ];
+    await models();
+    await press("Certify deep again");
+    await screen.findByText(/up to €1\.23 if no call does, .* cannot serve before another one passes/);
+    await answer("Spend up to €1.23");
+    await waitFor(() => expect(writes).toEqual([["POST", "/api/gateway/models/certify", { name: "deep", rev: 5, most: 1_230_000 }]]));
+    expect(screen.queryByRole("button", { name: /^Certify unpriced/ })).toBeNull();
+    expect(screen.getByText(/cannot be certified again as it is: a price is unknown/)).toBeTruthy();
+    await press("Certify never");
+    await screen.findByText(/no budget of the gateway counts them\.$/);
+  });
+
   it("shows its certification as it goes, and reads it again until it ends", async () => {
     const running = { state: "running", current: true, calls: 500, done: 10, spent: 1000, most: 1e6, started_at: "2026-12-30T10:00:00Z" };
     catalog.models = [model({ lacks: ["not_certified"], certification_cost: 1e6, certification: running })];

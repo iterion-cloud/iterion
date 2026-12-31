@@ -68,12 +68,11 @@ type GatewayModelView struct {
 	// itself included. A request to put the model back carries both.
 	SuspendedBy    string `json:"suspended_by,omitempty"`
 	SuspendedTimes int64  `json:"suspended_times,omitempty"`
-	// CertificationCost is the most a certification of it can cost, absent when it
-	// passed one, or cannot be certified as it is.
-	CertificationCost *ledger.Micros `json:"certification_cost,omitempty"`
-	// Uncertifiable is why it cannot be certified as it is.
-	Uncertifiable string                    `json:"uncertifiable,omitempty"`
-	Certification *GatewayCertificationView `json:"certification,omitempty"`
+	// CertificationCost is the most a certification of it can cost, the first or
+	// another. Absent when it cannot be certified as it is, and Uncertifiable is why.
+	CertificationCost *ledger.Micros            `json:"certification_cost,omitempty"`
+	Uncertifiable     string                    `json:"uncertifiable,omitempty"`
+	Certification     *GatewayCertificationView `json:"certification,omitempty"`
 }
 
 // GatewayCertificationView is the last certification of a model.
@@ -148,7 +147,8 @@ func (s shelf) modelOf(m catalog.Model) GatewayModelView {
 	}
 	if digest != "" && t.Certified == digest {
 		v.CertifiedAt = &t.CertifiedAt
-	} else if _, most, err := proxy.CertifyCost(t); err == nil {
+	}
+	if _, most, err := proxy.CertifyCost(t); err == nil {
 		v.CertificationCost = &most
 	} else {
 		v.Uncertifiable = err.Error()

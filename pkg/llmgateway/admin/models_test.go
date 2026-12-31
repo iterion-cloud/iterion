@@ -353,6 +353,29 @@ func TestAModelIsReadWholeOrRefused(t *testing.T) {
 	}
 }
 
+// A model that passed can be certified again, for what the catalog says it costs.
+func TestACertifiedModelSaysWhatAnotherCertificationCosts(t *testing.T) {
+	r := serving(t)
+	_, most, err := proxy.CertifyCost(r.model("deep").Targets[0])
+	r.must(err)
+	v, err := r.Shelf(t.Context())
+	r.must(err)
+	m := v.Models[0]
+	if m.CertifiedAt == nil || m.CertificationCost == nil || *m.CertificationCost != most || m.Uncertifiable != "" {
+		t.Fatalf("a certified model: %+v", m)
+	}
+	r.wants(r.Certify(t.Context(), "deep", m.Rev, most-1, "root"), ErrDearer)
+	r.must(r.SwitchModel(t.Context(), "deep", m.Rev, false))
+	q := aModel(m.Rev + 1)
+	q.InputPrice = nil // a certification does not cover the prices
+	r.must(r.PutModel(t.Context(), q))
+	v, err = r.Shelf(t.Context())
+	r.must(err)
+	if m := v.Models[0]; m.CertifiedAt == nil || m.CertificationCost != nil || m.Uncertifiable != "a price is unknown" {
+		t.Errorf("a certified model without a price: %+v", m)
+	}
+}
+
 // changes are the edits of what a certification covers, and whether each takes
 // something from the name.
 var changes = map[string]struct {

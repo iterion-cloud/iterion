@@ -1559,10 +1559,11 @@ the capability tables, the effort matrices and the price catalog have no
 opinion on it. Two environment variables configure the route, read exactly
 like `OPENAI_BASE_URL`:
 
-- `OPENAI_COMPATIBLE_BASE_URL` — the gateway root (no trailing `/v1`
-  required);
-- `OPENAI_COMPATIBLE_API_KEY` — optional; a gateway may sit behind network
-  auth alone.
+- `OPENAI_COMPATIBLE_BASE_URL` — the gateway root, or the address an SDK takes,
+  which ends in `/v1`. One `/v1` is dropped, as the client appends its own: a
+  gateway whose root itself ends in `/v1` is written with both;
+- `OPENAI_COMPATIBLE_API_KEY` — required: the client presents it on every call,
+  and an address without a key is refused by name.
 
 The endpoint is the operator's choice, but the dial is guarded: a public
 address by default, and `ITERION_LLM_ENDPOINT_ALLOW_PRIVATE=1`, exported by
