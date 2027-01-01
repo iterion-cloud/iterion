@@ -487,6 +487,7 @@ One row per page under `docs/`, ADRs included. An ADR's **status** is the column
 | [`docs/legal-templates/confidentialite.md`](../legal-templates/confidentialite.md) | Responsable du traitement | Le responsable du traitement des données à caractère personnel collectées | — |
 | [`docs/legal-templates/mentions-legales.md`](../legal-templates/mentions-legales.md) | Éditeur | Le service <nom du service, p. | — |
 | [`docs/live-e2e-coverage.md`](../live-e2e-coverage.md) | Live e2e coverage + quality/value snapshots | iterion ships an **optional, real-LLM** end-to-end layer that exercises | — |
+| [`docs/llm-gateway-use.md`](../llm-gateway-use.md) | Use the LLM gateway from your tools | An iterion that runs the [LLM gateway](../cloud-deployment.md#the-llm-gateway) lets you | — |
 | [`docs/mcp-server.md`](../mcp-server.md) | The iterion MCP server — `iterion mcp` | `iterion mcp` serves the **operator-facing MCP server** on stdio: any | — |
 | [`docs/memory-and-knowledge.md`](../memory-and-knowledge.md) | Memory and knowledge spaces | `memory_write` / `memory_list`), org admins enforcing a quota on | — |
 | [`docs/merge-gate.md`](../merge-gate.md) | Merge gate — Revi arbitrates, determinism disposes | Revi (`bots/review-pr`) can post a **deterministic merge-gate status** on a | — |

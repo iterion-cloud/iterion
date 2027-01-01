@@ -102,15 +102,18 @@ func (a *Admin) member(ctx context.Context, team, user string) error {
 	return err
 }
 
-// OpenMember gives a member of a team a holder, without a limit of its own. A
-// member whose access was closed stays closed: ErrClosed.
+// OpenMember gives a member of a team a holder, with the limits the team gives its
+// new members. One that an administrator opened keeps its own, and a member whose
+// access was closed stays closed: ErrClosed. A change of the team's limits made
+// meanwhile counts as made after: it moves nobody.
 func (a *Admin) OpenMember(ctx context.Context, team, user string) error {
 	id := ledger.Member(team, user)
 	for range 5 { // another opening, or an edit
-		h, err := a.holder(ctx, id)
+		found, err := a.Ledger.Holders(ctx, []ledger.HolderID{id, ledger.Team(team)})
 		if err != nil {
-			return err
+			return fmt.Errorf("gateway administration: read %s: %w", id, err)
 		}
+		h := found[id]
 		if err := a.member(ctx, team, user); err != nil {
 			return err
 		}
@@ -120,7 +123,7 @@ func (a *Admin) OpenMember(ctx context.Context, team, user string) error {
 		case h.Opened():
 			return nil
 		}
-		if err = a.Ledger.Configure(ctx, id, h.Rev, h.Settings); !errors.Is(err, ledger.ErrConflict) {
+		if err = a.Ledger.Configure(ctx, id, h.Rev, ledger.Settings{Limits: found[ledger.Team(team)].MemberLimits}); !errors.Is(err, ledger.ErrConflict) {
 			return err
 		}
 	}

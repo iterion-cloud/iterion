@@ -1,7 +1,10 @@
+import { useState } from "react";
+
 import { Button } from "@/components/ui/Button";
 import { CopyButton } from "@/components/ui/CopyButton";
 import { Dialog } from "@/components/ui/Dialog";
-import type { GatewayIssued } from "@/api/llmGateway";
+import { InlineBanner } from "@/components/ui/InlineBanner";
+import type { GatewayCallable, GatewayIssued } from "@/api/llmGateway";
 
 import { Connect } from "./Connect";
 
@@ -12,15 +15,17 @@ import { Connect } from "./Connect";
 export function SecretDialog({
   issued,
   baseURL,
-  offered,
+  models,
   onClose,
 }: {
   issued: GatewayIssued;
   baseURL?: string;
-  offered: string[];
+  /** What its owner may call; the key may have a shorter list. */
+  models: GatewayCallable[];
   onClose: () => void;
 }) {
-  const models = issued.key.budget.models;
+  const only = issued.key.budget.models;
+  const [refused, setRefused] = useState(false);
   return (
     <Dialog
       open
@@ -34,9 +39,17 @@ export function SecretDialog({
       <div className="space-y-5">
         <div className="flex items-center gap-2 rounded border border-border-default bg-surface-0 p-3">
           <code className="min-w-0 flex-1 break-all font-mono text-sm">{issued.secret}</code>
-          <CopyButton value={issued.secret} describes="the key" />
+          <CopyButton value={issued.secret} describes="the key" onCopied={() => setRefused(false)} onRefused={() => setRefused(true)} />
         </div>
-        <Connect baseURL={baseURL} offered={models.length > 0 ? offered.filter((m) => models.includes(m)) : offered} />
+        {refused && (
+          <InlineBanner tone="warning" layout="inline" title="The browser did not allow the copy">
+            Select the key above and copy it by hand before you close this.
+          </InlineBanner>
+        )}
+        <section className="space-y-2">
+          <h3 className="text-sm font-medium">Connect your tool</h3>
+          <Connect baseURL={baseURL} models={only.length > 0 ? models.filter((m) => only.includes(m.name)) : models} />
+        </section>
       </div>
     </Dialog>
   );

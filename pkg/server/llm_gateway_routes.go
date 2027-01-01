@@ -40,6 +40,7 @@ func (s *Server) registerLLMGatewayRoutes() {
 
 	s.mux.Handle("GET /api/teams/{id}/gateway", s.requireAuth(http.HandlerFunc(s.handleGetTeamGateway)))
 	s.mux.Handle("PUT /api/teams/{id}/gateway/member-keys", s.requireAuth(http.HandlerFunc(s.handleGatewayMemberKeys)))
+	s.mux.Handle("PUT /api/teams/{id}/gateway/member-limits", s.requireAuth(http.HandlerFunc(s.handleGatewayMemberLimits)))
 	s.mux.Handle("PUT /api/teams/{id}/gateway/members/{user_id}/limits", s.requireAuth(s.handleGatewayLimits(s.gatewayMember)))
 	s.mux.Handle("PUT /api/teams/{id}/gateway/members/{user_id}/pause", s.requireAuth(s.handleGatewayPause(s.gatewayMember)))
 	s.mux.Handle("PUT /api/teams/{id}/gateway/members/{user_id}/top-up", s.requireAuth(s.handleGatewayTopUp(s.gatewayMember)))
@@ -354,8 +355,12 @@ func (s *Server) decideGateway(w http.ResponseWriter, r *http.Request, find gate
 		return
 	}
 	s.answerGateway(w, r, func(ctx context.Context) (any, error) {
-		now, err := gatewayAccount(ctx, a, b.holder)
-		return gatewayadmin.BudgetOf(now), err
+		team := ledger.Team(b.team)
+		now, err := a.Books.Accounts(ctx, b.holder, team)
+		if strings.HasPrefix(string(b.holder), string(ledger.Member(b.team, ""))) {
+			return gatewayadmin.MemberBudgetOf(now[team].Holder, now[b.holder]), err
+		}
+		return gatewayadmin.BudgetOf(now[b.holder]), err
 	})
 }
 
@@ -376,12 +381,9 @@ func (s *Server) handleGatewayLimits(find gatewayFinder) http.HandlerFunc {
 		if !decodeJSON(w, r, &req) {
 			return
 		}
-		set := func(d *ledger.Settings) { d.Limits, d.Models = maps.Clone(req.Limits), req.Models }
-		var asked ledger.Holder
-		set(&asked.Settings)
-		s.decideGateway(w, r, find, "limits", map[string]any{"rev": req.Rev, "limits": gatewayadmin.Audited(asked)["limits"], "models": append([]string{}, req.Models...)},
+		s.decideGateway(w, r, find, "limits", map[string]any{"rev": req.Rev, "limits": gatewayadmin.AuditedLimits(req.Limits), "models": append([]string{}, req.Models...)},
 			func(ctx context.Context, a *gatewayadmin.Admin, id ledger.HolderID, _ string) error {
-				return a.Decide(ctx, id, req.Rev, set)
+				return a.Decide(ctx, id, req.Rev, func(d *ledger.Settings) { d.Limits, d.Models = maps.Clone(req.Limits), req.Models })
 			})
 	}
 }
@@ -476,19 +478,30 @@ func (s *Server) handleSetGatewayAdmin(on bool) http.HandlerFunc {
 
 func (s *Server) handleGatewayMemberKeys(w http.ResponseWriter, r *http.Request) {
 	var req gatewayadmin.GatewayMemberKeysRequest
-	if !decodeJSON(w, r, &req) {
-		return
+	if decodeJSON(w, r, &req) {
+		s.decideForMembers(w, r, "member-keys", map[string]any{"rev": req.Rev, "member_keys": req.MemberKeys}, req.Rev, func(d *ledger.Settings) { d.MemberKeys = req.MemberKeys })
 	}
+}
+
+func (s *Server) handleGatewayMemberLimits(w http.ResponseWriter, r *http.Request) {
+	var req gatewayadmin.GatewayMemberLimitsRequest
+	if decodeJSON(w, r, &req) {
+		s.decideForMembers(w, r, "member-limits", map[string]any{"rev": req.Rev, "member_limits": gatewayadmin.AuditedLimits(req.MemberLimits)}, req.Rev, func(d *ledger.Settings) { d.MemberLimits = maps.Clone(req.MemberLimits) })
+	}
+}
+
+// decideForMembers changes what a team decides for its members, on its own budget,
+// whose limits stay its organization's to set.
+func (s *Server) decideForMembers(w http.ResponseWriter, r *http.Request, gesture string, asked map[string]any, rev int64, change func(*ledger.Settings)) {
 	s.decideGateway(w, r, func(w http.ResponseWriter, r *http.Request) (*gatewayadmin.Admin, gatewayBudget, bool) {
 		a, t, ok := s.enterTeamGateway(w, r)
 		return a, gatewayBudget{holder: ledger.Team(t.ID), by: mfa.ScopeForTeam(t.OrgID, t.ID), grant: mfa.ManageGateway, org: t.OrgID, team: t.ID}, ok
-	}, "member-keys", map[string]any{"rev": req.Rev, "member_keys": req.MemberKeys},
-		func(ctx context.Context, a *gatewayadmin.Admin, id ledger.HolderID, _ string) error {
-			if req.Rev == 0 { // it would open the team, which its organization does
-				return gatewayadmin.ErrNoAccess
-			}
-			return a.Decide(ctx, id, req.Rev, func(d *ledger.Settings) { d.MemberKeys = req.MemberKeys })
-		})
+	}, gesture, asked, func(ctx context.Context, a *gatewayadmin.Admin, id ledger.HolderID, _ string) error {
+		if rev == 0 { // it would open the team, which its organization does
+			return gatewayadmin.ErrNoAccess
+		}
+		return a.Decide(ctx, id, rev, change)
+	})
 }
 
 func (s *Server) handleReopenGatewayMember(w http.ResponseWriter, r *http.Request) {
@@ -564,7 +577,7 @@ func (s *Server) handleGetOrgGateway(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, _ := auth.FromContext(ctx)
-	v := gatewayadmin.GatewayOrgView{OrgID: org, Offered: offer.To(org), Above: gatewayadmin.GatewayAbove{Platform: gatewayadmin.StateOf(accounts[ledger.Global].Holder)}, Budget: gatewayadmin.BudgetOf(accounts[ledger.Org(org)]), Teams: []gatewayadmin.GatewayTeamLine{}}
+	v := gatewayadmin.GatewayOrgView{OrgID: org, Offered: offer.To(org), Above: gatewayadmin.GatewayAbove{Platform: gatewayadmin.AboveOf(accounts[ledger.Global])}, Budget: gatewayadmin.BudgetOf(accounts[ledger.Org(org)]), Teams: []gatewayadmin.GatewayTeamLine{}}
 	for _, t := range teams {
 		if id.PinRefusesTeam(t.ID) {
 			continue
@@ -604,13 +617,14 @@ func (s *Server) handleGetTeamGateway(w http.ResponseWriter, r *http.Request) {
 		s.gatewayError(w, r, err)
 		return
 	}
-	h := accounts[ledger.Team(t.ID)]
+	platform, org, h := accounts[ledger.Global], accounts[ledger.Org(t.OrgID)], accounts[ledger.Team(t.ID)]
 	v := gatewayadmin.GatewayTeamView{
-		TeamID: t.ID, OrgID: t.OrgID, BaseURL: s.cfg.LLMGateway.BaseURL(), Offered: offer.To(t.OrgID), MemberKeys: h.MemberKeys, Budget: gatewayadmin.BudgetOf(h), Members: []gatewayadmin.GatewayMemberLine{},
-		Above: gatewayadmin.GatewayAbove{Platform: gatewayadmin.StateOf(accounts[ledger.Global].Holder), Org: gatewayadmin.StateOf(accounts[ledger.Org(t.OrgID)].Holder)},
+		TeamID: t.ID, Name: t.Name, OrgID: t.OrgID, BaseURL: s.cfg.LLMGateway.BaseURL(), Offered: offer.To(t.OrgID), Callable: offer.Through(t.OrgID, platform.Holder, org.Holder, h.Holder),
+		MemberKeys: h.MemberKeys, MemberLimits: gatewayadmin.LimitsOf(h.MemberLimits), Budget: gatewayadmin.BudgetOf(h), Members: []gatewayadmin.GatewayMemberLine{},
+		Above: gatewayadmin.GatewayAbove{Platform: gatewayadmin.AboveOf(platform), Org: gatewayadmin.AboveOf(org)},
 	}
 	for _, user := range users {
-		v.Members = append(v.Members, gatewayadmin.GatewayMemberLine{UserID: user, Name: people[user].Name, Email: people[user].Email, Budget: gatewayadmin.BudgetOf(accounts[ledger.Member(t.ID, user)])})
+		v.Members = append(v.Members, gatewayadmin.GatewayMemberLine{UserID: user, Name: people[user].Name, Email: people[user].Email, Budget: gatewayadmin.MemberBudgetOf(h.Holder, accounts[ledger.Member(t.ID, user)])})
 	}
 	writeJSON(w, v)
 }
@@ -696,7 +710,7 @@ func (s *Server) handleCreateGatewayKey(w http.ResponseWriter, r *http.Request) 
 	if b.holder = ledger.Team(team); req.Member != "" {
 		b.holder = ledger.Member(team, req.Member)
 	}
-	asked := map[string]any{"name": req.Name, "member": req.Member, "bot": req.Bot, "limits": gatewayadmin.Audited(ledger.Holder{Settings: n.Settings})["limits"], "models": append([]string{}, req.Models...)}
+	asked := map[string]any{"name": req.Name, "member": req.Member, "bot": req.Bot, "limits": gatewayadmin.AuditedLimits(req.Limits), "models": append([]string{}, req.Models...)}
 	var k catalog.Key
 	var secret string
 	made := s.gatewayWrite(w, r, "key-create", b, nil, asked, func(ctx context.Context, by string) (err error) {
@@ -852,8 +866,8 @@ func (s *Server) handleGetMyGateway(w http.ResponseWriter, r *http.Request) {
 	v := gatewayadmin.GatewayMyView{BaseURL: s.cfg.LLMGateway.BaseURL(), Teams: []gatewayadmin.GatewayMyTeamView{}}
 	for _, team := range teams {
 		t, there := rows[team]
-		h := accounts[ledger.Team(team)]
-		if !there || !h.Opened() || !accounts[ledger.Org(t.OrgID)].Opened() {
+		platform, org, h, own := accounts[ledger.Global], accounts[ledger.Org(t.OrgID)], accounts[ledger.Team(team)], accounts[ledger.Member(team, id.UserID)]
+		if !there || !h.Opened() || !org.Opened() {
 			continue
 		}
 		keys, err := a.Catalog.Keys(ctx, catalog.Owner{Team: team, Member: id.UserID}, r.URL.Query().Get("after"), gatewayPage)
@@ -866,8 +880,9 @@ func (s *Server) handleGetMyGateway(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		line := gatewayadmin.GatewayMyTeamView{
-			TeamID: team, Name: t.Name, OrgID: t.OrgID, Offered: offer.To(t.OrgID), MemberKeys: h.MemberKeys, Budget: gatewayadmin.BudgetOf(accounts[ledger.Member(team, id.UserID)]), Keys: views,
-			Above: gatewayadmin.GatewayAbove{Platform: gatewayadmin.StateOf(accounts[ledger.Global].Holder), Org: gatewayadmin.StateOf(accounts[ledger.Org(t.OrgID)].Holder), Team: gatewayadmin.StateOf(h.Holder)},
+			TeamID: team, Name: t.Name, OrgID: t.OrgID, Callable: offer.Through(t.OrgID, platform.Holder, org.Holder, h.Holder, own.Holder),
+			MemberKeys: h.MemberKeys, Budget: gatewayadmin.MemberBudgetOf(h.Holder, own), Keys: views,
+			Above: gatewayadmin.GatewayAbove{Platform: gatewayadmin.AboveOf(platform), Org: gatewayadmin.AboveOf(org), Team: gatewayadmin.AboveOf(h)},
 		}
 		if len(keys) == gatewayPage {
 			line.Next = keys[len(keys)-1].ID

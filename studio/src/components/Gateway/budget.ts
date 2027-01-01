@@ -48,9 +48,14 @@ const HOW: Record<string, string> = {
   paused: "is paused",
   closed: "is closed",
   unopened: "has no budget yet",
+  exhausted: "has nothing left to spend for now",
 };
 
-/** blockedAbove says which budgets above this one refuse every call. */
+/** onlyFreeAbove reports whether calls that cost nothing still pass the budgets above. */
+export const onlyFreeAbove = (above: GatewayAbove): boolean =>
+  [above.platform, above.org, above.team].every((s) => s === undefined || s === "open" || s === "exhausted");
+
+/** blockedAbove says which budgets above this one refuse the calls, every one or those that cost. */
 export function blockedAbove(above: GatewayAbove): string[] {
   const levels: Array<[string, string | undefined]> = [
     ["The whole gateway", above.platform],

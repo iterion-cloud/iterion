@@ -3107,6 +3107,29 @@
         ],
         "type": "object"
       },
+      "GatewayCallable": {
+        "properties": {
+          "images": {
+            "type": "boolean"
+          },
+          "max_output": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "window": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "window",
+          "max_output",
+          "images"
+        ],
+        "type": "object"
+      },
       "GatewayCatalogView": {
         "properties": {
           "models": {
@@ -3377,6 +3400,24 @@
         ],
         "type": "object"
       },
+      "GatewayMemberLimitsRequest": {
+        "properties": {
+          "member_limits": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "rev": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "rev",
+          "member_limits"
+        ],
+        "type": "object"
+      },
       "GatewayMemberLine": {
         "properties": {
           "budget": {
@@ -3587,6 +3628,12 @@
           "budget": {
             "$ref": "#/components/schemas/GatewayBudgetView"
           },
+          "callable_models": {
+            "items": {
+              "$ref": "#/components/schemas/GatewayCallable"
+            },
+            "type": "array"
+          },
           "keys": {
             "items": {
               "$ref": "#/components/schemas/GatewayKeyView"
@@ -3602,12 +3649,6 @@
           "next": {
             "type": "string"
           },
-          "offered_models": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
           "org_id": {
             "type": "string"
           },
@@ -3622,7 +3663,7 @@
           "member_keys",
           "budget",
           "keys",
-          "offered_models"
+          "callable_models"
         ],
         "type": "object"
       },
@@ -3932,14 +3973,29 @@
           "budget": {
             "$ref": "#/components/schemas/GatewayBudgetView"
           },
+          "callable_models": {
+            "items": {
+              "$ref": "#/components/schemas/GatewayCallable"
+            },
+            "type": "array"
+          },
           "member_keys": {
             "type": "boolean"
+          },
+          "member_limits": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
           },
           "members": {
             "items": {
               "$ref": "#/components/schemas/GatewayMemberLine"
             },
             "type": "array"
+          },
+          "name": {
+            "type": "string"
           },
           "offered_models": {
             "items": {
@@ -3959,9 +4015,11 @@
           "org_id",
           "above",
           "member_keys",
+          "member_limits",
           "budget",
           "members",
-          "offered_models"
+          "offered_models",
+          "callable_models"
         ],
         "type": "object"
       },
@@ -29215,6 +29273,66 @@
           }
         },
         "summary": "PUT /api/teams/{id}/gateway/member-keys",
+        "tags": [
+          "teams"
+        ]
+      }
+    },
+    "/api/teams/{id}/gateway/member-limits": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "put": {
+        "description": "An administrator of the team or of its organization, or of the LLM gateway for it. The limits a new member of the team starts with. Those who have a budget keep theirs.",
+        "operationId": "putTeamsByIdGatewayMemberLimits",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GatewayMemberLimitsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayBudgetView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "gateway_invalid: no retry makes the request right"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed"
+          },
+          "404": {
+            "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
+          },
+          "409": {
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
+          },
+          "503": {
+            "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
+          }
+        },
+        "summary": "PUT /api/teams/{id}/gateway/member-limits",
         "tags": [
           "teams"
         ]

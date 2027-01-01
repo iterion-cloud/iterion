@@ -12,7 +12,7 @@ import type { BudgetWrites, GatewayBudget } from "@/api/llmGateway";
 import { hasStop, limited, periodName } from "./budget";
 import { Changed } from "./Changed";
 import { LimitFields } from "./LimitFields";
-import { draftOf, readLimits } from "./limits";
+import { draftOf, limitsText, readLimits } from "./limits";
 import { eurosText, formatEuros, parseEuros } from "./money";
 import { useGatewayWrite, type GatewayWrite } from "./useGatewayWrite";
 
@@ -116,8 +116,7 @@ function LimitsDrawer({ who, budget, writes, offered, over, onClose }: Omit<Prop
               </div>
             }
           >
-            Now:{" "}
-            {limitsText(budget)}
+            Now: {limitsText(budget.limits) || "no limit"}; {budget.models.length > 0 ? budget.models.join(", ") : "every model"}.
           </InlineBanner>
         )}
         <LimitFields draft={draft} onChange={setDraft} offered={offered} />
@@ -126,11 +125,6 @@ function LimitsDrawer({ who, budget, writes, offered, over, onClose }: Omit<Prop
       </div>
     </Drawer>
   );
-}
-
-function limitsText(b: GatewayBudget): string {
-  const limits = Object.entries(b.limits).map(([p, v]) => `${periodName(p).toLowerCase()} ${formatEuros(v)}`);
-  return `${limits.join(", ") || "no limit"}; ${b.models.length > 0 ? b.models.join(", ") : "every model"}.`;
 }
 
 function TopUpDrawer({ who, budget, writes, over, onClose }: Omit<Props, "list" | "offered"> & { onClose: () => void }) {

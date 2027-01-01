@@ -34,6 +34,8 @@ func llmGatewaySchemas() map[string]routeOp {
 			description: team + " What the team and each of its members may still spend." + amounts},
 		"PUT /api/teams/{id}/gateway/member-keys": {request: gatewayadmin.GatewayMemberKeysRequest{}, response: gatewayadmin.GatewayBudgetView{}, errors: errors,
 			description: team + " Whether the members may issue keys of their own."},
+		"PUT /api/teams/{id}/gateway/member-limits": {request: gatewayadmin.GatewayMemberLimitsRequest{}, response: gatewayadmin.GatewayBudgetView{}, errors: errors,
+			description: team + " The limits a new member of the team starts with. Those who have a budget keep theirs."},
 		"POST /api/teams/{id}/gateway/members/{user_id}/reopen": {request: gatewayadmin.GatewayRevRequest{}, response: gatewayadmin.GatewayBudgetView{}, errors: errors,
 			description: team + " Opens again the access of a member who left the team and came back."},
 		"GET /api/teams/{id}/gateway/keys": {response: gatewayadmin.GatewayKeysView{}, errors: errors, query: after,

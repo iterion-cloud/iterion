@@ -142,6 +142,7 @@ func TestABudgetIsOpenedForWhoIsActiveInIterion(t *testing.T) {
 		}
 		// A team's administrator does not open it: its organization does.
 		f.wants(409, "gateway_not_open", "root", "PUT", "/api/teams/tzz/gateway/member-keys", `{"rev":0,"member_keys":true}`)
+		f.wants(409, "gateway_not_open", "root", "PUT", "/api/teams/tzz/gateway/member-limits", `{"rev":0,"member_limits":{"month":1}}`)
 		if h := f.holder(ledger.Team("tzz")); h.Rev != 0 {
 			t.Errorf("a team was opened by its settings: %+v", h)
 		}
@@ -271,6 +272,66 @@ func TestAMemberIssuesTheirOwnKeyWhenTheTeamLetsThem(t *testing.T) {
 	})
 }
 
+// A team says what its new members start with. Nobody else's limits move, and the
+// organization's own gestures leave it.
+func TestANewMemberStartsWithTheLimitsOfTheTeam(t *testing.T) {
+	gatewayScenario(t, func(f *gatewayFixture) {
+		const url = "/api/teams/tx/gateway/member-limits"
+		team, limits := ledger.Team("tx"), map[ledger.Period]ledger.Micros{ledger.Month: 50e6, ledger.Day: 0}
+		rev := f.holder(team).Rev
+		f.wants(400, "gateway_invalid", "teamadmin", "PUT", url, fmt.Sprintf(`{"rev":%d,"member_limits":{"year":1}}`, rev))
+		f.wants(409, "gateway_conflict", "teamadmin", "PUT", url, fmt.Sprintf(`{"rev":%d,"member_limits":{"month":1}}`, rev+7))
+		f.wants(200, "", "teamadmin", "PUT", url, fmt.Sprintf(`{"rev":%d,"member_limits":{"month":50000000,"day":0}}`, rev))
+		if rows := f.rows("tx", "llm_gateway.member_limits"); len(rows) != 1 || rows[0].ActorID != f.ids["teamadmin"] {
+			t.Errorf("the audit has %+v", rows)
+		}
+		f.wants(200, "", "orgadmin", "PUT", "/api/orgs/ox/gateway/teams/tx/limits", fmt.Sprintf(`{"rev":%d,"limits":{"month":5}}`, rev+1))
+		if h := f.holder(team); !maps.Equal(h.MemberLimits, limits) || h.Limits[ledger.Month] != 5 {
+			t.Fatalf("the team's settings are %+v", h.Settings)
+		}
+
+		read := func() (gatewayadmin.GatewayTeamView, map[string]gatewayadmin.GatewayBudgetView) {
+			v := policyResult[gatewayadmin.GatewayTeamView](t, f.wants(200, "", "teamadmin", "GET", "/api/teams/tx/gateway", ""))
+			budgets := map[string]gatewayadmin.GatewayBudgetView{}
+			for _, m := range v.Members {
+				budgets[m.UserID] = m.Budget
+			}
+			return v, budgets
+		}
+		v, before := read()
+		if !maps.Equal(v.MemberLimits, limits) {
+			t.Errorf("the team reads %v for its new members", v.MemberLimits)
+		}
+		// The one who has a budget keeps it; the other is told what theirs will be.
+		if b := before[f.ids["member"]]; b.State != gatewayadmin.StateOpen || b.Limits[ledger.Month] != 1e6 {
+			t.Errorf("the member who had a budget has %+v", b)
+		}
+		if b := before[f.ids["viewer"]]; b.State != gatewayadmin.StateUnopened || b.Rev != 0 || !maps.Equal(b.Limits, limits) {
+			t.Errorf("the member to come reads %+v", b)
+		}
+		// A pause of somebody who had nothing opens nothing, and its answer says the same.
+		pause := "/api/teams/tx/gateway/members/" + f.ids["viewer"] + "/pause"
+		if b := f.budget(f.wants(200, "", "teamadmin", "PUT", pause, `{"paused":true}`)); b.State != gatewayadmin.StateUnopened || !maps.Equal(b.Limits, limits) {
+			t.Errorf("the answer of a pause is %+v", b)
+		} else {
+			f.wants(200, "", "teamadmin", "PUT", pause, fmt.Sprintf(`{"paused":false,"rev":%d}`, b.Rev))
+		}
+		mine := policyResult[gatewayadmin.GatewayMyView](t, f.wants(200, "", "viewer", "GET", "/api/me/gateway", ""))
+		if len(mine.Teams) != 1 || mine.Teams[0].Budget.State != gatewayadmin.StateUnopened || !maps.Equal(mine.Teams[0].Budget.Limits, limits) {
+			t.Errorf("the member to come reads of theirs %+v", mine.Teams)
+		}
+		f.wants(200, "", "teamadmin", "POST", "/api/teams/tx/gateway/keys", `{"request":"r1","name":"n","member":"`+f.ids["viewer"]+`"}`)
+		if h := f.holder(ledger.Member("tx", f.ids["viewer"])); !maps.Equal(h.Limits, limits) || len(h.MemberLimits) != 0 {
+			t.Errorf("the new member starts with %+v", h.Settings)
+		}
+		// Taken away, it leaves everybody where they are.
+		f.wants(200, "", "teamadmin", "PUT", url, fmt.Sprintf(`{"rev":%d,"member_limits":{}}`, rev+2))
+		if v, after := read(); v.MemberLimits == nil || len(v.MemberLimits) != 0 || !maps.Equal(after[f.ids["viewer"]].Limits, limits) {
+			t.Errorf("without a default, the team reads %v and its member %+v", v.MemberLimits, after[f.ids["viewer"]])
+		}
+	})
+}
+
 // The views tell each level what is under it, and of what is above only whether it
 // lets a call leave.
 func TestTheViewsOfEachLevel(t *testing.T) {
@@ -291,6 +352,34 @@ func TestTheViewsOfEachLevel(t *testing.T) {
 		}
 		if team.Above != (gatewayadmin.GatewayAbove{Platform: gatewayadmin.StatePaused, Org: gatewayadmin.StateOpen}) || team.OrgID != "ox" || states[f.ids["member"]] != gatewayadmin.StateOpen || states[f.ids["viewer"]] != gatewayadmin.StateUnopened {
 			t.Errorf("the team reads %+v", team)
+		}
+		// One above that has nothing left says so, and not how much it had.
+		f.wants(200, "", "root", "PUT", "/api/gateway/pause", fmt.Sprintf(`{"paused":false,"rev":%d}`, all.Budget.Rev))
+		above := func(who, path string) (out gatewayadmin.GatewayAbove) {
+			w := f.wants(200, "", who, "GET", path, "")
+			if path == "/api/me/gateway" {
+				return policyResult[gatewayadmin.GatewayMyView](t, w).Teams[0].Above
+			}
+			return policyResult[struct{ Above gatewayadmin.GatewayAbove }](t, w).Above
+		}
+		const open, out = gatewayadmin.StateOpen, gatewayadmin.StateExhausted
+		for id, want := range map[ledger.HolderID]gatewayadmin.GatewayAbove{
+			ledger.Global: {Platform: out, Org: open, Team: open}, ledger.Org("ox"): {Platform: open, Org: out, Team: open}, ledger.Team("tx"): {Platform: open, Org: open, Team: out},
+		} {
+			h := f.holder(id)
+			spent := h.Settings
+			spent.Limits = map[ledger.Period]ledger.Micros{ledger.Day: 0}
+			f.ok(f.books.Configure(f.Context(), id, h.Rev, spent))
+			if got := above("member", "/api/me/gateway"); got != want {
+				t.Errorf("with nothing left for %s, the member reads %+v", id, got)
+			}
+			if got := above("teamadmin", "/api/teams/tx/gateway"); got.Platform != want.Platform || got.Org != want.Org {
+				t.Errorf("with nothing left for %s, the team reads %+v", id, got)
+			}
+			if got := above("orgadmin", "/api/orgs/ox/gateway"); got.Platform != want.Platform {
+				t.Errorf("with nothing left for %s, the organization reads %+v", id, got)
+			}
+			f.ok(f.books.Configure(f.Context(), id, h.Rev+1, h.Settings))
 		}
 		// A token bound to a team reads no other through its organization.
 		w := f.ask(f.mint(f.bearers["orgadmin"], "tx").Token, "GET", "/api/orgs/ox/gateway", "")

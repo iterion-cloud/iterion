@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { Checkbox } from "@/components/ui/Checkbox";
+import { CopyButton } from "@/components/ui/CopyButton";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { InlineBanner } from "@/components/ui/InlineBanner";
 import PanelLoading from "@/components/shared/PanelLoading";
@@ -12,12 +13,15 @@ import { BudgetActions } from "@/components/Gateway/BudgetActions";
 import { hasStop, personName, stopText } from "@/components/Gateway/budget";
 import { Connect } from "@/components/Gateway/Connect";
 import { CreateKeyDrawer } from "@/components/Gateway/CreateKeyDrawer";
+import { DefaultQuota } from "@/components/Gateway/DefaultQuota";
 import { KeyList } from "@/components/Gateway/KeyList";
 import { KeyPages } from "@/components/Gateway/KeyPages";
+import { limitsText } from "@/components/Gateway/limits";
 import { ReadFailure } from "@/components/Gateway/ReadFailure";
 import { SecretDialog } from "@/components/Gateway/SecretDialog";
 import { useGatewayWrite, type GatewayWrite } from "@/components/Gateway/useGatewayWrite";
 import { useConfirm } from "@/hooks/useConfirm";
+import { studioBase } from "@/lib/scope";
 import {
   GATEWAY_QUERY,
   getTeamGateway,
@@ -25,9 +29,11 @@ import {
   memberBudget,
   reopenMember,
   setMemberKeys,
+  type GatewayCallable,
   type GatewayIssued,
   type GatewayKey,
   type GatewayMember,
+  type GatewayTeam,
 } from "@/api/llmGateway";
 
 interface Props {
@@ -101,6 +107,13 @@ function TeamGateway({ teamID, name }: Props) {
             onChange={(e) => void list.run(() => setMemberKeys(teamID, v.budget.rev, e.target.checked))}
           />
         </div>
+        <DefaultQuota team={teamID} rev={v.budget.rev} limits={v.member_limits} />
+        {v.member_keys && (
+          <p className="flex flex-wrap items-center gap-x-2 text-xs text-fg-muted">
+            A member of the team gets a key by themselves from their account.
+            <CopyButton label="copy the link to send them" value={`${window.location.origin}${studioBase()}/account?tab=gateway`} />
+          </p>
+        )}
         {v.members.length === 0 ? (
           <p className="py-3 text-sm text-fg-muted">This team has no member.</p>
         ) : (
@@ -134,22 +147,29 @@ function TeamGateway({ teamID, name }: Props) {
       </Card>
 
       <Card className="space-y-2">
-        <h3 className="text-sm font-medium">Use it</h3>
-        <Connect baseURL={v.base_url} offered={v.offered_models} />
+        <h3 className="text-sm font-medium">Connect a tool</h3>
+        <Connect baseURL={v.base_url} models={v.callable_models} />
       </Card>
 
       {creating && (
         <CreateKeyDrawer
           team={teamID}
+          teamName={v.name ?? ""}
           by={{ members: v.members, offered: v.offered_models }}
           onClose={() => setCreating(false)}
           onIssued={(i) => { setCreating(false); setIssued(i); }}
         />
       )}
-      {issued && <SecretDialog issued={issued} baseURL={v.base_url} offered={v.offered_models} onClose={() => setIssued(null)} />}
+      {issued && <SecretDialog issued={issued} baseURL={v.base_url} models={callableBy(v, issued.key)} onClose={() => setIssued(null)} />}
       {dialog}
     </div>
   );
+}
+
+/** callableBy are the models that whoever uses k may call: a member may have a list of their own. */
+function callableBy(v: GatewayTeam, k: GatewayKey): GatewayCallable[] {
+  const only = v.members.find((m) => m.user_id === k.member)?.budget.models ?? [];
+  return only.length > 0 ? v.callable_models.filter((m) => only.includes(m.name)) : v.callable_models;
 }
 
 function MemberRow({
@@ -169,7 +189,7 @@ function MemberRow({
     <li className="flex flex-wrap items-start gap-x-6 gap-y-3 py-3">
       <div className="min-w-0 basis-56 grow space-y-1">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="break-words text-sm font-medium">{name}</span>
+          <span className="min-w-0 text-sm font-medium [overflow-wrap:anywhere]">{name}</span>
           <BudgetBadge budget={m.budget} />
         </div>
         {m.email && m.email !== name && <p className="break-words text-xs text-fg-muted">{m.email}</p>}
@@ -178,7 +198,9 @@ function MemberRow({
       </div>
       <div className="min-w-0 basis-52 grow">
         {m.budget.state === "unopened" ? (
-          <p className="text-xs text-fg-muted">Has not used the gateway yet.</p>
+          <p className="text-xs text-fg-muted">
+            No key yet. {limitsText(m.budget.limits) ? `Starts with ${limitsText(m.budget.limits)}.` : "Starts without a limit of their own."}
+          </p>
         ) : (
           <BudgetLine budget={m.budget} />
         )}

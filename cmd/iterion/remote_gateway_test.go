@@ -72,7 +72,7 @@ func (g *gatewayInstance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/api/orgs/o1/gateway":
 		answer(gatewayadmin.GatewayOrgView{OrgID: "o1", Above: gatewayadmin.GatewayAbove{Platform: gatewayadmin.StatePaused}, Budget: gatewayBudgetAt(2)})
 	case "/api/teams/t1/gateway":
-		answer(gatewayadmin.GatewayTeamView{TeamID: "t1", OrgID: "o1", Budget: gatewayBudgetAt(3), Members: []gatewayadmin.GatewayMemberLine{{UserID: "u0", Budget: gatewayadmin.GatewayBudgetView{State: gatewayadmin.StateUnopened}}, {UserID: "u1", Budget: gatewayBudgetAt(4)}}})
+		answer(gatewayadmin.GatewayTeamView{TeamID: "t1", OrgID: "o1", MemberLimits: map[ledger.Period]ledger.Micros{ledger.Month: 50e6, ledger.Total: 900e6}, Budget: gatewayBudgetAt(3), Members: []gatewayadmin.GatewayMemberLine{{UserID: "u0", Budget: gatewayadmin.GatewayBudgetView{State: gatewayadmin.StateUnopened, Limits: map[ledger.Period]ledger.Micros{ledger.Month: 30e6}}}, {UserID: "u1", Budget: gatewayBudgetAt(4)}}})
 	case "/api/teams/t1/gateway/keys":
 		if after := r.URL.Query().Get("after"); after == "" {
 			page := gatewayadmin.GatewayKeysView{Next: "k099"}
@@ -84,7 +84,7 @@ func (g *gatewayInstance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			answer(gatewayadmin.GatewayKeysView{Keys: []gatewayadmin.GatewayKeyView{key(100)}})
 		}
 	case "/api/me/gateway":
-		mine := gatewayadmin.GatewayMyTeamView{TeamID: "t1", Name: "Team", OrgID: "o1", Budget: gatewayBudgetAt(4), Keys: []gatewayadmin.GatewayKeyView{key(1)}, Next: "k001"}
+		mine := gatewayadmin.GatewayMyTeamView{TeamID: "t1", Name: "Team", OrgID: "o1", Above: gatewayadmin.GatewayAbove{Platform: gatewayadmin.StateOpen, Org: gatewayadmin.StateExhausted}, Budget: gatewayBudgetAt(4), Keys: []gatewayadmin.GatewayKeyView{key(1)}, Next: "k001"}
 		if r.URL.RawQuery == "team_id=t1&after=k001" {
 			mine.Keys, mine.Next = []gatewayadmin.GatewayKeyView{key(2)}, ""
 		}
@@ -130,6 +130,7 @@ func TestRemoteGateway_AGestureIsOnTheBudgetThatWasRead(t *testing.T) {
 		{"limits --org o1 --models=", `PUT /api/gateway/orgs/o1/limits {"rev":2,"limits":{"day":7,"month":50000000},"models":[]}`},
 		{"reopen --team t1 --member u1", `POST /api/teams/t1/gateway/members/u1/reopen {"rev":4}`},
 		{"member-keys on --team t1", `PUT /api/teams/t1/gateway/member-keys {"rev":3,"member_keys":true}`},
+		{"member-limits --team t1 --day 2.5 --total none", `PUT /api/teams/t1/gateway/member-limits {"rev":3,"member_limits":{"day":2500000,"month":50000000}}`},
 		{"keys revoke k100 --team t1", `DELETE /api/teams/t1/gateway/keys/k100 `},
 		{"keys end-overlap k100 --team t1", `POST /api/teams/t1/gateway/keys/k100/end-overlap {"rev":40}`},
 		{"keys edit k100 --team t1 --name nightly", `PATCH /api/teams/t1/gateway/keys/k100 {"rev":40,"name":"nightly","expires_at":"2027-02-01T00:00:00Z"}`},
@@ -149,7 +150,7 @@ func TestRemoteGateway_WhatIsNotClearWritesNothing(t *testing.T) {
 		"pause", "pause --platform --org o1", "pause --member u1", "pause --team t1 --member u1 --key k1", "pause --org o1 --key k1",
 		"pause --team t1 --member u9", "pause --team t1 --key k9", "top-up --org o1 --period week --amount 1", "top-up --org o1 --period year --amount 1",
 		"top-up --org o1", "top-up --org o1 --amount -1", "limits --org o1 --day lots", "limits --org o1 --day 0.0000001", "limits --org o1 --day 2000000000",
-		"keys edit k100 --team t1 --expires tomorrow", "keys revoke k9 --team t1", "keys list", "member-keys perhaps --team t1", "show --platform --org o1",
+		"keys edit k100 --team t1 --expires tomorrow", "keys revoke k9 --team t1", "keys list", "member-keys perhaps --team t1", "member-limits --team t1", "member-limits --month 5", "member-limits --team t1 --month lots", "show --platform --org o1",
 	} {
 		if writes, _, err := runRemoteGateway(t, strings.Fields(args)...); err == nil || len(writes) > 0 {
 			t.Errorf("%s: %q, %v", args, writes, err)
@@ -159,10 +160,11 @@ func TestRemoteGateway_WhatIsNotClearWritesNothing(t *testing.T) {
 
 func TestRemoteGateway_Show(t *testing.T) {
 	for args, want := range map[string][]string{
-		"show":                       {"team Team (t1)", "50.00 €", "12.345678 €", "37.654322 €", "k001", "k002", "…wxyz"},
-		"show --platform":            {"o1", "o2"},
+		"show":            {"exhausted: only free calls leave", "team Team (t1)", "50.00 €", "12.345678 €", "37.654322 €", "k001", "k002", "…wxyz"},
+		"show --platform": {"o1", "o2"},
+		"member-limits --team t1 --month none --total none --week 7": {"New members start with", "7.00 € per week"},
 		"show --org o1":              {"The platform", "paused: no call leaves"},
-		"show --team t1":             {"u1", "unopened", "Members' own keys"},
+		"show --team t1":             {"u1", "unopened", "starts with 30.00 € per month", "Members' own keys", "50.00 € per month, 900.00 € in total"},
 		"keys list --team t1":        {"k000", "k100"},
 		"limits --platform --day 20": {"50.00 €"},
 	} {

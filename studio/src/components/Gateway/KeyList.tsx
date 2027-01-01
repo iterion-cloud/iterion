@@ -26,6 +26,7 @@ import { BudgetBadge, BudgetLine } from "./BudgetState";
 import { Changed } from "./Changed";
 import { expiresAt, type Expiry } from "./expiry";
 import { ExpiryField } from "./ExpiryField";
+import { MOST } from "./keyName";
 import { useGatewayWrite, type GatewayWrite } from "./useGatewayWrite";
 
 interface Shared {
@@ -66,7 +67,7 @@ function KeyRow({ k, team, admin, list, confirm, onIssued }: Shared & { k: Gatew
     <li className="flex flex-wrap items-start gap-x-6 gap-y-3 py-3">
       <div className="min-w-0 basis-56 grow space-y-1">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="break-words text-sm font-medium">{name}</span>
+          <span className="min-w-0 text-sm font-medium [overflow-wrap:anywhere]">{name}</span>
           <span className="font-mono text-xs text-fg-muted">…{k.last4}</span>
           <Badge variant={state.variant}>{state.label}</Badge>
           {!ended(k) && <BudgetBadge budget={k.budget} />}
@@ -220,7 +221,7 @@ function EditKeyDrawer({ k, team, onClose }: { k: GatewayKey; team: string; onCl
         {changed && <Changed what="key" over={over(k)} onTake={() => { setOpened(k); setName(k.name ?? ""); setExpiry(null); }} />}
         <div>
           <FieldLabel htmlFor={id}>Name</FieldLabel>
-          <Input id={id} size="md" maxLength={100} autoComplete="off" value={name} onChange={(e) => setName(e.target.value)} />
+          <Input id={id} size="md" maxLength={MOST} autoComplete="off" value={name} onChange={(e) => setName(e.target.value)} />
         </div>
         {expiry === null ? (
           <div className="flex flex-wrap items-center gap-2 text-sm">

@@ -136,6 +136,9 @@ func printGatewayBudget(p *cli.Printer, b gatewayadmin.GatewayBudgetView) {
 	for _, s := range b.Stops {
 		p.KV("  "+s.Stop, strings.TrimSpace(s.At.Local().Format("2006-01-02 15:04")+" "+s.By))
 	}
+	if b.State == gatewayadmin.StateUnopened && len(b.Limits) > 0 {
+		p.KV("Starts with", limitsText(b.Limits))
+	}
 	if len(b.Models) > 0 {
 		p.KV("Models", strings.Join(b.Models, ", "))
 	}
@@ -173,7 +176,9 @@ func gatewayLine(b gatewayadmin.GatewayBudgetView) []string {
 		}
 	}
 	if b.State == gatewayadmin.StateUnopened {
-		left = ""
+		if left = ""; len(b.Limits) > 0 {
+			left = "starts with " + limitsText(b.Limits)
+		}
 	}
 	return []string{b.State, spent, left}
 }
@@ -210,7 +215,7 @@ a session: a personal access token, the one credential the CLI stores, issues
 nothing that would outlive it. They are the studio's.`,
 	}
 	cmd.AddCommand(newRemoteGatewayShowCmd(), newRemoteGatewayLimitsCmd(), newRemoteGatewayPauseCmd(true), newRemoteGatewayPauseCmd(false),
-		newRemoteGatewayTopUpCmd(), newRemoteGatewayReopenCmd(), newRemoteGatewayMemberKeysCmd(), newRemoteGatewayKeysCmd(), newRemoteGatewayRemoveCmd(),
+		newRemoteGatewayTopUpCmd(), newRemoteGatewayReopenCmd(), newRemoteGatewayMemberKeysCmd(), newRemoteGatewayMemberLimitsCmd(), newRemoteGatewayKeysCmd(), newRemoteGatewayRemoveCmd(),
 		newRemoteGatewayCatalogCmd(), newRemoteGatewayRateCmd(), newRemoteGatewayProviderCmd(), newRemoteGatewayModelCmd())
 	return cmd
 }
@@ -253,6 +258,7 @@ func newRemoteGatewayShowCmd() *cobra.Command {
 					p.Header("LLM gateway: team " + team)
 					printGatewayAbove(p, v.Above)
 					p.KV("Members' own keys", onOff(v.MemberKeys))
+					p.KV("New members start with", limitsText(v.MemberLimits))
 					printGatewayBudget(p, v.Budget)
 					var rows [][]string
 					for _, m := range v.Members {
@@ -279,7 +285,11 @@ func onOff(on bool) string {
 
 func printGatewayAbove(p *cli.Printer, a gatewayadmin.GatewayAbove) {
 	for _, level := range []struct{ name, state string }{{"The platform", a.Platform}, {"The organization", a.Org}, {"The team", a.Team}} {
-		if level.state != "" && level.state != gatewayadmin.StateOpen {
+		switch level.state {
+		case "", gatewayadmin.StateOpen:
+		case gatewayadmin.StateExhausted:
+			p.KV(level.name, level.state+": only free calls leave")
+		default:
 			p.KV(level.name, level.state+": no call leaves")
 		}
 	}
@@ -358,10 +368,39 @@ func showGatewayPlatform(cmd *cobra.Command, c *cli.RemoteClient, p *cli.Printer
 	return nil
 }
 
+// gatewayAmounts are the flags that set limits: --day, --week, --month and --total.
+type gatewayAmounts map[ledger.Period]*string
+
+func (a gatewayAmounts) bind(cmd *cobra.Command) {
+	for _, period := range ledger.Periods {
+		a[period] = cmd.Flags().String(string(period), "", "The limit per "+string(period)+", in euros before tax, or none")
+	}
+	cmd.Flags().Lookup("total").Usage = "The limit over the whole life of the budget, in euros before tax, or none"
+}
+
+// over returns now with what the flags say of it.
+func (a gatewayAmounts) over(cmd *cobra.Command, now map[ledger.Period]ledger.Micros) (map[ledger.Period]ledger.Micros, error) {
+	limits := gatewayadmin.LimitsOf(now)
+	for period, amount := range a {
+		switch {
+		case !cmd.Flags().Changed(string(period)):
+		case *amount == "none":
+			delete(limits, period)
+		default:
+			limit, err := parseEuros(*amount)
+			if err != nil {
+				return nil, fmt.Errorf("--%s: %w", period, err)
+			}
+			limits[period] = limit
+		}
+	}
+	return limits, nil
+}
+
 func newRemoteGatewayLimitsCmd() *cobra.Command {
 	var budget gatewayBudgetFlags
 	var models []string
-	amounts := map[ledger.Period]*string{}
+	amounts := gatewayAmounts{}
 	cmd := &cobra.Command{
 		Use:   "limits " + gatewayBudgetUse + " [--day EUR] [--week EUR] [--month EUR] [--total EUR] [--models NAME,…]",
 		Short: "Set the limits of a budget, and open it if nobody did; what you do not name is kept",
@@ -376,20 +415,9 @@ A limit applies to the next call, and to what the period already spent.`,
 			if err != nil {
 				return err
 			}
-			req := gatewayadmin.GatewayLimitsRequest{Rev: now.Rev, Limits: map[ledger.Period]ledger.Micros{}, Models: now.Models}
-			for period, limit := range now.Limits {
-				req.Limits[period] = limit
-			}
-			for period, amount := range amounts {
-				switch {
-				case !cmd.Flags().Changed(string(period)):
-				case *amount == "none":
-					delete(req.Limits, period)
-				default:
-					if req.Limits[period], err = parseEuros(*amount); err != nil {
-						return fmt.Errorf("--%s: %w", period, err)
-					}
-				}
+			req := gatewayadmin.GatewayLimitsRequest{Rev: now.Rev, Models: now.Models}
+			if req.Limits, err = amounts.over(cmd, now.Limits); err != nil {
+				return err
 			}
 			if cmd.Flags().Changed("models") {
 				req.Models = models
@@ -398,10 +426,7 @@ A limit applies to the next call, and to what the period already spent.`,
 		}),
 	}
 	budget.bind(cmd)
-	for _, period := range ledger.Periods {
-		amounts[period] = cmd.Flags().String(string(period), "", "The limit per "+string(period)+", in euros before tax, or none")
-	}
-	cmd.Flags().Lookup("total").Usage = "The limit over the whole life of the budget, in euros before tax, or none"
+	amounts.bind(cmd)
 	cmd.Flags().StringSliceVar(&models, "models", nil, "The only models it may call; empty allows every one")
 	return cmd
 }
@@ -498,6 +523,60 @@ func newRemoteGatewayMemberKeysCmd() *cobra.Command {
 	cmd.Flags().StringVar(&team, "team", "", "The team, by ID")
 	_ = cmd.MarkFlagRequired("team")
 	return cmd
+}
+
+func newRemoteGatewayMemberLimitsCmd() *cobra.Command {
+	var team string
+	amounts := gatewayAmounts{}
+	cmd := &cobra.Command{
+		Use:   "member-limits --team ID [--day EUR] [--week EUR] [--month EUR] [--total EUR]",
+		Short: "Set the limits that a new member of a team starts with; what you do not name is kept",
+		Long: `Set the limits that a member of the team starts with when they get their first key,
+in euros before tax: "none" removes a limit, 0 admits only free calls. What you do not
+name is kept. A member who has a budget already keeps theirs: change it with
+"limits --team ID --member ID".`,
+		Args: cobra.NoArgs,
+		RunE: remoteRunE(func(cmd *cobra.Command, _ []string, c *cli.RemoteClient, p *cli.Printer) error {
+			path := "/api/teams/" + url.PathEscape(team) + "/gateway"
+			var v gatewayadmin.GatewayTeamView
+			if _, err := c.Call(cmd.Context(), "GET", path, nil, &v); err != nil {
+				return err
+			}
+			limits, err := amounts.over(cmd, v.MemberLimits)
+			if err != nil {
+				return err
+			}
+			raw, err := c.Call(cmd.Context(), "PUT", path+"/member-limits", gatewayadmin.GatewayMemberLimitsRequest{Rev: v.Budget.Rev, MemberLimits: limits}, nil)
+			if err != nil {
+				return err
+			}
+			if p.Format == cli.OutputJSON {
+				cli.PrintRemoteJSON(p, raw)
+				return nil
+			}
+			p.KV("New members start with", limitsText(limits))
+			return nil
+		}),
+	}
+	cmd.Flags().StringVar(&team, "team", "", "The team, by ID")
+	_ = cmd.MarkFlagRequired("team")
+	amounts.bind(cmd)
+	cmd.MarkFlagsOneRequired("day", "week", "month", "total")
+	return cmd
+}
+
+// limitsText is limits on one line, the shortest period first.
+func limitsText(limits map[ledger.Period]ledger.Micros) string {
+	var said []string
+	for _, period := range ledger.Periods {
+		if limit, ok := limits[period]; ok {
+			said = append(said, euros(limit)+" per "+string(period))
+		}
+	}
+	if len(said) == 0 {
+		return "no limit of their own"
+	}
+	return strings.Replace(strings.Join(said, ", "), "per total", "in total", 1)
 }
 
 func printGatewayKeys(p *cli.Printer, keys []gatewayadmin.GatewayKeyView) {

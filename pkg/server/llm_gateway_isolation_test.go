@@ -253,6 +253,7 @@ var gatewayRoutes = map[string]gatewayRoute{
 	"PUT /api/orgs/{id}/gateway/teams/{team_id}/top-up":      {level: "org", body: `{"rev":1,"period":"month","window":"@","amount":5}`},
 	"GET /api/teams/{id}/gateway":                            {level: "team"},
 	"PUT /api/teams/{id}/gateway/member-keys":                {level: "team", body: `{"rev":1,"member_keys":true}`},
+	"PUT /api/teams/{id}/gateway/member-limits":              {level: "team", body: `{"rev":1,"member_limits":{"day":5}}`},
 	"PUT /api/teams/{id}/gateway/members/{user_id}/limits":   {level: "team", body: `{"rev":1,"limits":{"day":5}}`},
 	"PUT /api/teams/{id}/gateway/members/{user_id}/pause":    {level: "team", body: `{"paused":true}`},
 	"PUT /api/teams/{id}/gateway/members/{user_id}/top-up":   {level: "team", body: `{"rev":1,"period":"month","window":"@","amount":5}`},

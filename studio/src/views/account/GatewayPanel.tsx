@@ -12,6 +12,7 @@ import { Connect } from "@/components/Gateway/Connect";
 import { CreateKeyDrawer } from "@/components/Gateway/CreateKeyDrawer";
 import { KeyList } from "@/components/Gateway/KeyList";
 import { KeyPages } from "@/components/Gateway/KeyPages";
+import { limitsText } from "@/components/Gateway/limits";
 import { ReadFailure } from "@/components/Gateway/ReadFailure";
 import { SecretDialog } from "@/components/Gateway/SecretDialog";
 import { useGatewayWrite } from "@/components/Gateway/useGatewayWrite";
@@ -74,7 +75,15 @@ function TeamCard({ t, baseURL }: { t: GatewayMyTeam; baseURL?: string }) {
       )}
       <section className="space-y-2">
         <h4 className="text-sm font-medium">Your budget</h4>
-        <BudgetWindows budget={t.budget} />
+        {t.budget.state === "unopened" ? (
+          <p className="text-sm text-fg-muted">
+            {limitsText(t.budget.limits)
+              ? `Your first key comes with ${limitsText(t.budget.limits)}.`
+              : "Your first key comes without a limit of your own."}
+          </p>
+        ) : (
+          <BudgetWindows budget={t.budget} />
+        )}
         <p className="text-xs text-fg-muted">The budgets of the team and of the organization apply too.</p>
       </section>
       <section className="space-y-2">
@@ -106,18 +115,19 @@ function TeamCard({ t, baseURL }: { t: GatewayMyTeam; baseURL?: string }) {
         </KeyPages>
       </section>
       <section className="space-y-2">
-        <h4 className="text-sm font-medium">Use it</h4>
-        <Connect baseURL={baseURL} offered={t.offered_models} />
+        <h4 className="text-sm font-medium">Connect your tool</h4>
+        <Connect baseURL={baseURL} models={t.callable_models} />
       </section>
       {creating && user && (
         <CreateKeyDrawer
           team={t.team_id}
+          teamName={name}
           by={{ self: user.id }}
           onClose={() => setCreating(false)}
           onIssued={(i) => { setCreating(false); setIssued(i); }}
         />
       )}
-      {issued && <SecretDialog issued={issued} baseURL={baseURL} offered={t.offered_models} onClose={() => setIssued(null)} />}
+      {issued && <SecretDialog issued={issued} baseURL={baseURL} models={t.callable_models} onClose={() => setIssued(null)} />}
       {dialog}
     </Card>
   );

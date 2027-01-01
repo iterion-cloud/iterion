@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -550,6 +551,48 @@ func TestAnOpeningThatFindsAnotherIsDone(t *testing.T) {
 	r.must(r.OpenMember(t.Context(), "t1", "u1"))
 	if h := r.read(member); h.Rev != 1 || !slices.Equal(h.Models, []string{"m"}) {
 		t.Errorf("the other opening was overwritten: %+v", h)
+	}
+}
+
+// A member starts with what the team gives its new members, whoever opens their
+// access, and keeps what an administrator decided for them.
+func TestANewMemberStartsWithTheTeamsLimits(t *testing.T) {
+	first, second := map[ledger.Period]ledger.Micros{ledger.Month: 50}, map[ledger.Period]ledger.Micros{ledger.Day: 7}
+	team, member := ledger.Team("t1"), ledger.Member("t1", "u1")
+	give := func(r *rig, limits map[ledger.Period]ledger.Micros) {
+		r.must(r.Decide(r.Context(), team, r.read(team).Rev, func(s *ledger.Settings) { s.MemberLimits = limits }))
+	}
+	open := func(r *rig) { r.must(r.OpenMember(r.Context(), "t1", "u1")) }
+	own := func(r *rig) {
+		r.must(r.Decide(r.Context(), member, r.read(member).Rev, func(s *ledger.Settings) { s.Models = []string{"m"} }))
+	}
+	for name, c := range map[string]struct {
+		play func(*rig)
+		want map[ledger.Period]ledger.Micros
+	}{
+		"without one":                    {open, nil},
+		"their first key":                {func(r *rig) { give(r, first); r.issue(NewKey{Request: "r1", Team: "t1", Member: "u1"}) }, first},
+		"a later change":                 {func(r *rig) { give(r, first); open(r); give(r, second); open(r) }, first},
+		"an administrator's word before": {func(r *rig) { give(r, first); own(r); open(r) }, nil},
+		"a pause of who had nothing before": {func(r *rig) {
+			give(r, first)
+			r.must(r.Pause(r.Context(), member, "ann"))
+			open(r)
+		}, first},
+		"their return": {func(r *rig) {
+			give(r, first)
+			open(r)
+			r.stops(member, ledger.StopRemoved)
+			give(r, second)
+			r.must(r.ReopenMember(r.Context(), "t1", "u1", r.read(member).Rev))
+			open(r)
+		}, first},
+	} {
+		r := newRig(t)
+		c.play(r)
+		if h := r.read(member); !maps.Equal(h.Limits, c.want) || !h.Opened() || len(h.MemberLimits) != 0 {
+			t.Errorf("%s: %+v, want %v", name, h, c.want)
+		}
 	}
 }
 

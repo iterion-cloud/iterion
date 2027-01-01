@@ -1,3 +1,4 @@
+import { X } from "lucide-react";
 import { type ReactNode } from "react";
 
 import { useCopyTimer } from "@/hooks/useCopyTimer";
@@ -18,6 +19,8 @@ export interface CopyButtonProps {
   className?: string;
   // Optional callback after a successful copy (for analytics / chained UX).
   onCopied?: () => void;
+  // Optional callback after the browser refused the copy.
+  onRefused?: () => void;
 }
 
 // CopyButton centralises clipboard interactions in the SPA. Use it instead of
@@ -26,9 +29,9 @@ export interface CopyButtonProps {
 // payloads, errors, run IDs, share links) should reach for this component so
 // the "copy / copied" affordance is consistent.
 //
-// Errors from the Clipboard API are swallowed: the surface stays inert when
-// clipboard access is denied (insecure context, permissions). Callers who need
-// a fallback can pass `onCopied` and observe the state externally.
+// When the browser refuses the clipboard (insecure context, permissions), the
+// button says so instead of looking pressed. What cannot be shown again passes
+// `onRefused`, to say how to copy it by hand.
 export function CopyButton({
   value,
   label = "copy",
@@ -37,19 +40,23 @@ export function CopyButton({
   variant = "text",
   className,
   onCopied,
+  onRefused,
 }: CopyButtonProps): ReactNode {
-  const { copied, trigger } = useCopyTimer<boolean>(1200);
+  const { copied: outcome, trigger } = useCopyTimer<"copied" | "refused">(1200);
+  const copied = outcome === "copied";
 
   const handleClick: React.MouseEventHandler<HTMLButtonElement> = async (e) => {
     e.stopPropagation();
     e.preventDefault();
     try {
       await navigator.clipboard.writeText(value);
-      trigger(true);
-      onCopied?.();
     } catch {
-      // clipboard unavailable (insecure context, denied permission)
+      trigger("refused");
+      onRefused?.();
+      return;
     }
+    trigger("copied");
+    onCopied?.();
   };
 
   const baseClass =
@@ -57,34 +64,44 @@ export function CopyButton({
       ? "inline-flex items-center justify-center h-5 w-5 rounded text-fg-subtle hover:text-fg-default hover:bg-surface-2 transition-colors"
       : "text-caption text-fg-subtle hover:text-fg-default px-1";
 
+  const visible = outcome === null ? label : copied ? copiedLabel : "not copied";
   let inner: ReactNode;
-  if (variant === "icon") {
+  if (outcome === "refused" && variant !== "text") {
+    inner = <X className="h-3 w-3 text-danger-fg" aria-hidden />;
+  } else if (variant === "icon") {
     inner = copied ? <CheckGlyph /> : <ClipboardGlyph />;
   } else if (variant === "share") {
     inner = copied ? <CheckGlyph /> : <ShareGlyph />;
   } else {
-    inner = copied ? copiedLabel : label;
+    inner = visible;
   }
 
-  const visible = copied ? copiedLabel : label;
   // Qualify the RESTING label: a name that becomes "Copied of plan" for the
   // 1.2 s of the copied state is both ungrammatical and a name change on a
   // focused control, which assistive tech re-announces.
   const name = describes ? `${label} ${describes}` : visible;
 
-  return (
+  const button = (
     <button
       type="button"
       onClick={handleClick}
       // The tooltip keeps the visible wording ("copy" / "copied"): the
       // qualification is for the accessible name, and "copied of plan" is not
       // English anyone should read.
-      title={visible}
+      title={outcome === "refused" ? "The browser did not allow the copy" : visible}
       aria-label={name}
       className={[baseClass, className ?? ""].join(" ")}
     >
       {inner}
     </button>
+  );
+  if (outcome !== "refused") return button;
+  return (
+    <>
+      {button}
+      {/* The name of the button does not move, so a refusal is said beside it. */}
+      <span role="alert" className="sr-only">The browser did not allow the copy</span>
+    </>
   );
 }
 

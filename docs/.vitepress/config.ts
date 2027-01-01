@@ -165,6 +165,7 @@ const sidebar = [
       { text: 'OAuth forfait', link: '/oauth-forfait' },
       { text: 'Quotas & limits', link: '/quotas-and-limits' },
       { text: 'Cloud CLI (remote)', link: '/cloud-cli' },
+      { text: 'Use the LLM gateway', link: '/llm-gateway-use' },
       { text: 'Cloud REST API', link: '/cloud-rest-api' },
       { text: 'Cloud LLM credentials', link: '/cloud-llm-credentials' },
       { text: 'Cloud deployment', link: '/cloud-deployment' },

@@ -15,6 +15,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/audit"
 	gatewayadmin "github.com/iterion-cloud/iterion/pkg/llmgateway/admin"
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/catalog"
+	"github.com/iterion-cloud/iterion/pkg/llmgateway/ledger"
 	"github.com/iterion-cloud/iterion/pkg/pricefeed"
 )
 
@@ -106,12 +107,30 @@ func TestAModelGoesFromItsProviderToItsUsers(t *testing.T) {
 				t.Errorf("%s offers %v, want %v", path, got, want.models)
 			}
 		}
-		for who, want := range map[string]int{"member": 1, "stranger": 0} {
+		q := gatewayadmin.GatewayCallable{Name: "qwen/q:3", Window: 4000, MaxOutput: 500}
+		callable := func(who string, want ...gatewayadmin.GatewayCallable) {
+			f.Helper()
 			mine := policyResult[gatewayadmin.GatewayMyView](f.T, f.wants(200, "", who, "GET", "/api/me/gateway", ""))
-			if len(mine.Teams) != 1 || len(mine.Teams[0].Offered) != want {
-				t.Errorf("%s: %+v", who, mine)
+			if len(mine.Teams) != 1 || !slices.Equal(mine.Teams[0].Callable, want) || mine.Teams[0].Callable == nil {
+				t.Errorf("%s may call %+v, want %+v", who, mine.Teams, want)
 			}
 		}
+		callable("member", q)
+		callable("stranger")
+		// A budget with a list of its own leaves the others out, whichever it is.
+		for _, id := range []ledger.HolderID{ledger.Global, ledger.Org("ox"), ledger.Team("tx"), ledger.Member("tx", f.ids["member"])} {
+			h := f.holder(id)
+			narrow := h.Settings
+			narrow.Models = []string{"another"}
+			f.ok(f.books.Configure(f.Context(), id, h.Rev, narrow))
+			callable("member")
+			team := policyResult[gatewayadmin.GatewayTeamView](f.T, f.wants(200, "", "teamadmin", "GET", "/api/teams/tx/gateway", "")).Callable
+			if want := id == ledger.Member("tx", f.ids["member"]); slices.Equal(team, []gatewayadmin.GatewayCallable{q}) != want || team == nil {
+				t.Errorf("with a list on %s, the team may call %+v", id, team)
+			}
+			f.ok(f.books.Configure(f.Context(), id, h.Rev+1, h.Settings))
+		}
+		callable("member", q)
 		rec, err := f.gateway.Feeds.Get(f.Context(), pricefeed.PlatformConfigDocID)
 		f.ok(err)
 		if rec == nil || !strings.Contains(rec.Feeds[0].Params["entries"], `"qwen/q:3":{"context_window":4000,"max_output_tokens":500,"input_usd_per_mtok":0.117,"output_usd_per_mtok":0.351,"cache_read_usd_per_mtok":0.000001`) {

@@ -42,6 +42,34 @@ describe("CopyButton naming", () => {
     expect(button.getAttribute("title")).toBe("copied");
   });
 
+  it("says that the browser refused, and tells who asked", async () => {
+    const writeText = vi.fn().mockRejectedValue(new DOMException("denied", "NotAllowedError"));
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const copied = vi.fn();
+    const refused = vi.fn();
+    render(<CopyButton value="payload" describes="the key" onCopied={copied} onRefused={refused} />);
+    const button = screen.getByRole("button", { name: "copy the key" });
+    button.focus();
+    fireEvent.click(button);
+    expect((await screen.findByRole("alert")).textContent).toBe("The browser did not allow the copy");
+    // The same button: replaced, it would lose the focus.
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "copy the key" }));
+    expect(document.activeElement?.textContent).toBe("not copied");
+    expect(refused).toHaveBeenCalledTimes(1);
+    expect(copied).not.toHaveBeenCalled();
+  });
+
+  it.each(["icon", "share"] as const)("shows a refusal on the %s variant too", async (variant) => {
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: vi.fn().mockRejectedValue(new Error("denied")) } });
+    render(<CopyButton value="payload" variant={variant} />);
+    const button = screen.getByRole("button");
+    const resting = button.innerHTML;
+    fireEvent.click(button);
+    await screen.findByRole("alert");
+    expect(button.innerHTML).not.toBe(resting);
+    expect(button.querySelector(".text-danger-fg")).toBeTruthy();
+  });
+
   it("says just the label when nothing qualifies it", () => {
     render(<CopyButton value="x" />);
     const button = screen.getByRole("button", { name: "copy" });

@@ -72,7 +72,7 @@ beforeEach(() => {
     if (path === "/api/orgs/o2/gateway") return { ...structuredClone(org), org_id: "o2", teams: [], budget: other };
     if (path === "/api/teams/t2/gateway/keys") return { keys: [] };
     if (path === "/api/teams/t2/gateway") {
-      return { team_id: "t2", org_id: "o1", above: org.above, member_keys: true, budget: budget(6, 20e6), members: [], offered_models: ["deep"] };
+      return { team_id: "t2", org_id: "o1", above: org.above, member_keys: true, budget: budget(6, 20e6), member_limits: {}, members: [], offered_models: ["deep"], callable_models: [] };
     }
     if (path.startsWith("/api/gateway")) return structuredClone(platform[new URL(path, "http://x").searchParams.get("after") ?? ""]);
     throw new Error("unexpected " + path);

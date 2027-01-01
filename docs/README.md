@@ -130,6 +130,7 @@ Start with the [Iterion Cloud overview](cloud-overview.md) for the event → que
 | [oauth-forfait.md](oauth-forfait.md) | Delegated subscription/OAuth credentials. |
 | [quotas-and-limits.md](quotas-and-limits.md) | Run, cost, concurrency, rate, memory, and storage limits. |
 | [cloud-cli.md](cloud-cli.md) | Full `iterion remote` operator/user CLI. |
+| [llm-gateway-use.md](llm-gateway-use.md) | Get a key of the LLM gateway and use it in opencode or another tool. |
 | [cloud-rest-api.md](cloud-rest-api.md) | REST surface by domain and authorization class. |
 
 ### Operators and architecture

@@ -91,6 +91,11 @@ commercial edition holding back what is needed, and it stays simple to use.
    for a webhook's token, and the command line, which stores nothing else, leaves
    both to the studio.
 
+   A team may also set the limits that a new member starts with. They are copied when
+   the member's budget opens, at their first key, so that one write still judges each
+   budget: a later change moves nobody, and what an administrator decided for a member
+   before stays.
+
    Removing a member, disabling an account, or suspending or deleting a team or an
    organization takes three steps. A stop of its own closes their holder in the
    gateway's database; iterion writes the change; the holder is then *settled*:

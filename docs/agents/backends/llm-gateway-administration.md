@@ -65,6 +65,10 @@ decisions 2, 4 and 11; the service and its ledger are in [llm-gateway.md](llm-ga
 - **A stop creates a holder, and never opens one.** Its `unset` goes with settings
   only. Without it, an organization without a budget that is suspended, then
   active again, would have one without a limit.
+- **The default quota of a team is copied, never followed.** `OpenMember` gives a
+  member's holder the team's `MemberLimits` when it opens it, and the ledger judges the
+  member's own from then on: one write still decides each budget. An unopened member's
+  view says them, so that whoever decides first starts from them.
 - **One time zone per database.** `KeepZone` runs before `ledger.New`, in every
   process.
 - **What must outlive an election is written with a majority, by who relies on

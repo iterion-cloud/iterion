@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -44,6 +45,9 @@ const (
 	StateOpen     = "open"
 	StatePaused   = "paused"
 	StateClosed   = "closed"
+	// StateExhausted is said of a budget above another alone: it is open, and one of
+	// its limits has nothing left now. Only free calls leave.
+	StateExhausted = "exhausted"
 )
 
 // GatewayBudgetView is one budget of the LLM gateway.
@@ -98,10 +102,7 @@ func stopsOf(h ledger.Holder) []GatewayStopView {
 func BudgetOf(a ledger.Account) GatewayBudgetView {
 	v := GatewayBudgetView{
 		Rev: a.Rev, State: StateOf(a.Holder), Stops: stopsOf(a.Holder),
-		Limits: map[ledger.Period]ledger.Micros{}, Models: append([]string{}, a.Models...), Windows: []GatewayWindowView{},
-	}
-	for p, limit := range a.Limits {
-		v.Limits[p] = limit
+		Limits: LimitsOf(a.Limits), Models: append([]string{}, a.Models...), Windows: []GatewayWindowView{},
 	}
 	for _, w := range a.Windows {
 		line := GatewayWindowView{Period: w.Period, Window: w.Window, TopUp: w.TopUp, Spent: w.Spent, Held: w.Held}
@@ -117,13 +118,38 @@ func BudgetOf(a ledger.Account) GatewayBudgetView {
 	return v
 }
 
+// MemberBudgetOf is the budget of a member of team. One that nobody opened says the
+// limits it opens with, so that whoever opens it with others sees these first.
+func MemberBudgetOf(team ledger.Holder, member ledger.Account) GatewayBudgetView {
+	v := BudgetOf(member)
+	if v.State == StateUnopened {
+		v.Limits = LimitsOf(team.MemberLimits)
+	}
+	return v
+}
+
+// LimitsOf are limits as a view says them, empty when there is none.
+func LimitsOf(limits map[ledger.Period]ledger.Micros) map[ledger.Period]ledger.Micros {
+	out := map[ledger.Period]ledger.Micros{}
+	maps.Copy(out, limits)
+	return out
+}
+
 // Audited is what an audit row says of a budget.
 func Audited(h ledger.Holder) map[string]any {
-	limits := map[string]any{}
-	for p, limit := range h.Limits {
-		limits[string(p)] = int64(limit)
+	return map[string]any{
+		"rev": h.Rev, "state": StateOf(h), "limits": AuditedLimits(h.Limits), "models": append([]string{}, h.Models...),
+		"member_keys": h.MemberKeys, "member_limits": AuditedLimits(h.MemberLimits),
 	}
-	return map[string]any{"rev": h.Rev, "state": StateOf(h), "limits": limits, "models": append([]string{}, h.Models...), "member_keys": h.MemberKeys}
+}
+
+// AuditedLimits is what an audit row says of limits.
+func AuditedLimits(limits map[ledger.Period]ledger.Micros) map[string]any {
+	out := map[string]any{}
+	for p, limit := range limits {
+		out[string(p)] = int64(limit)
+	}
+	return out
 }
 
 // The states of a key. Its budget has its own.
@@ -196,6 +222,27 @@ func KeyAudited(k catalog.Key, now time.Time) map[string]any {
 	return out
 }
 
+// AboveOf is the state of a budget above another one.
+func AboveOf(a ledger.Account) string {
+	s := StateOf(a.Holder)
+	if s == StateOpen && slices.ContainsFunc(a.Windows, func(w ledger.Standing) bool { return w.Limited && w.Available() == 0 }) {
+		return StateExhausted
+	}
+	return s
+}
+
+// GatewayCallable is a model somebody may call, with what a client's configuration
+// says of it.
+type GatewayCallable struct {
+	Name string `json:"name"`
+	// Window is how many tokens the prompt and the answer add up to at most, and
+	// MaxOutput how many the answer has.
+	Window    int `json:"window"`
+	MaxOutput int `json:"max_output"`
+	// Images is whether a message may carry one.
+	Images bool `json:"images"`
+}
+
 // GatewayAbove are the states of the budgets above one, which refuse its calls as
 // its own does: never their amounts, which are not its administrators' to read.
 type GatewayAbove struct {
@@ -243,14 +290,20 @@ type GatewayMemberLine struct {
 
 type GatewayTeamView struct {
 	TeamID string       `json:"team_id"`
+	Name   string       `json:"name,omitempty"`
 	OrgID  string       `json:"org_id"`
 	Above  GatewayAbove `json:"above"`
 	// MemberKeys is whether the members may issue keys of their own.
-	MemberKeys bool                `json:"member_keys"`
-	Budget     GatewayBudgetView   `json:"budget"`
-	Members    []GatewayMemberLine `json:"members"`
+	MemberKeys bool `json:"member_keys"`
+	// MemberLimits are the limits that a new member starts with.
+	MemberLimits map[ledger.Period]ledger.Micros `json:"member_limits"`
+	Budget       GatewayBudgetView               `json:"budget"`
+	Members      []GatewayMemberLine             `json:"members"`
 	// Offered are the names of the models its organization may call.
 	Offered []string `json:"offered_models"`
+	// Callable are those that the list of no budget from the platform to the team
+	// leaves out, whatever each has left to spend: its state says that.
+	Callable []GatewayCallable `json:"callable_models"`
 	// BaseURL is what a client takes as its base URL, absent when nobody set it.
 	BaseURL string `json:"base_url,omitempty"`
 }
@@ -277,8 +330,10 @@ type GatewayMyTeamView struct {
 	// with ?team_id=.
 	Keys []GatewayKeyView `json:"keys"`
 	Next string           `json:"next,omitempty"`
-	// Offered are the names of the models its organization may call.
-	Offered []string `json:"offered_models"`
+	// Callable are the models that the list of no budget from the platform to the
+	// member leaves out, whatever each has left to spend: its state says that. A key
+	// may have its own list.
+	Callable []GatewayCallable `json:"callable_models"`
 }
 
 type GatewayMyView struct {
@@ -317,6 +372,12 @@ type GatewayTopUpRequest struct {
 type GatewayMemberKeysRequest struct {
 	Rev        int64 `json:"rev"`
 	MemberKeys bool  `json:"member_keys"`
+}
+
+type GatewayMemberLimitsRequest struct {
+	Rev int64 `json:"rev"`
+	// MemberLimits replace them all. A member who has a budget keeps theirs.
+	MemberLimits map[ledger.Period]ledger.Micros `json:"member_limits"`
 }
 
 type GatewayRevRequest struct {

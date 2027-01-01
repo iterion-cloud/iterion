@@ -603,6 +603,27 @@ func TestIterionIsNeverToldOfOlderModels(t *testing.T) {
 	}
 }
 
+// A client's configuration is written from what the model was certified with.
+func TestAClientIsToldWhatAModelTakes(t *testing.T) {
+	r := serving(t)
+	for _, images := range []bool{false, true} {
+		if images {
+			r.must(r.SwitchModel(t.Context(), "deep", r.model("deep").Rev, false))
+			m := aModel(r.model("deep").Rev)
+			m.Images, m.AllowancePerItem = true, 7
+			r.must(r.PutModel(t.Context(), m))
+			r.certifies("deep")
+			r.must(r.SwitchModel(t.Context(), "deep", r.model("deep").Rev, true))
+		}
+		o, err := r.Offer(t.Context())
+		r.must(err)
+		want := []GatewayCallable{{Name: "deep", Window: companyWindow, MaxOutput: 1000, Images: images}}
+		if got := o.Through("o1", ledger.Holder{}, ledger.Holder{Settings: ledger.Settings{Models: []string{"other", "deep"}}}); !slices.Equal(got, want) {
+			t.Errorf("a client is told %+v, want %+v", got, want)
+		}
+	}
+}
+
 func TestAnOrganizationIsOfferedWhatItMayCall(t *testing.T) {
 	r := serving(t)
 	offered := func(org string, want ...string) {

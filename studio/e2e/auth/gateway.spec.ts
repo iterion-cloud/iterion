@@ -26,12 +26,25 @@ async function gone(page: Page, secret: string) {
   expect(kept.includes(secret)).toBe(false);
 }
 
+// Nothing sticks out of the screen, nor of the part of it that scrolls: only a text to
+// copy may be wider than what shows it.
+async function fits(page: Page) {
+  expect(await page.evaluate(() =>
+    [...document.querySelectorAll("*")]
+      .filter((e) => e.tagName !== "PRE" && e.scrollWidth > e.clientWidth + 1 && ["auto", "scroll"].includes(getComputedStyle(e).overflowX))
+      .map((e) => `${e.tagName}.${e.className}: ${e.scrollWidth} in ${e.clientWidth}`))).toEqual([]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+}
+
 test("an administrator of a team issues a key, stops it, and ends it", async ({ server, page }) => {
   const team = await server.command("gateway");
   await login(page, server);
   await page.goto(`${server.origin}/studio/teams/${team}?tab=gateway`);
   await page.getByText("€87.50 left.", { exact: true }).waitFor();
+  await page.getByRole("tab", { name: "Other tools" }).click();
   await page.getByText("https://llm.example.org/v1", { exact: true }).waitFor();
+  await page.getByRole("tab", { name: "opencode" }).click();
+  await fits(page);
 
   await button(page, "New key").click();
   await page.getByLabel("Name", { exact: true }).fill("documentation");
@@ -85,17 +98,30 @@ test("a member creates a key once the team lets them, on a phone", async ({ serv
   await page.goto(`${server.origin}/studio/teams/${team}?tab=gateway`);
   await page.getByRole("checkbox", { name: "Members may create their own keys" }).click();
   await expect(page.getByRole("checkbox", { name: "Members may create their own keys" })).toBeChecked();
+  await button(page, "Edit the default quota").click();
+  await page.getByLabel("Monthly (€)").fill("50");
+  await button(page, "Save the default quota").click();
+  await page.getByText("€50.00 per month", { exact: true }).waitFor();
 
-  await page.goto(server.origin + "/studio/account?tab=gateway");
+  // The link to send is the page where they do it.
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: server.origin });
+  await button(page, "copy the link to send them").click();
+  await page.getByText("copied", { exact: true }).waitFor();
+  await page.goto(await page.evaluate(() => navigator.clipboard.readText()));
   await button(page, "New key").click();
-  await page.getByLabel("Name", { exact: true }).fill("my laptop");
+  await page.getByLabel("Tool", { exact: true }).fill("opencode");
+  const name = await page.getByLabel("Name", { exact: true }).inputValue();
+  expect(name).toMatch(/^[a-z0-9.-]+\/member\/opencode$/);
   await button(page, "Create the key").click();
   const secret = await shown(page);
+  await expect(page.getByRole("dialog").getByLabel("the opencode configuration", { exact: true })).toContainText('"baseURL": "https://llm.example.org/v1"');
   await button(page, "I saved it, close").click();
   await gone(page, secret);
-  await page.getByRole("listitem").filter({ hasText: "my laptop" }).waitFor();
-  // Nothing sticks out of the screen.
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.getByRole("listitem").filter({ hasText: name }).waitFor();
+  await fits(page);
+  await page.goto(`${server.origin}/studio/teams/${team}?tab=gateway`);
+  await page.getByRole("listitem").filter({ hasText: name }).waitFor();
+  await fits(page);
 });
 
 test("a super-admin bounds the gateway, and what stops an organization is said to its members", async ({ server, page, browser }) => {
@@ -132,6 +158,6 @@ test("a super-admin bounds the gateway, and what stops an organization is said t
   await login(other, server);
   await other.goto(server.origin + "/studio/account?tab=gateway");
   await other.getByText("The organization is paused.", { exact: false }).waitFor();
-  await other.getByText("No model is offered to this organization yet.", { exact: true }).waitFor();
+  await other.getByText("No model can be called yet", { exact: false }).waitFor();
   await other.close();
 });

@@ -6,8 +6,37 @@ import { Input } from "@/components/ui/Input";
 import { RadioGroup } from "@/components/ui/RadioGroup";
 
 import { PERIODS, periodName } from "./budget";
-import type { LimitsDraft } from "./limits";
+import type { Amounts, LimitsDraft } from "./limits";
 import { parseEuros } from "./money";
+
+/** AmountFields edits the four limits of a budget. */
+export function AmountFields({ amounts, onChange }: { amounts: Amounts; onChange: (a: Amounts) => void }) {
+  const id = useId();
+  return (
+    <fieldset>
+      <legend className="mb-2 text-xs text-fg-muted">
+        Limits in euros, before tax. Empty means no limit of its own; 0 blocks every call that is not free.
+      </legend>
+      <div className="grid grid-cols-2 gap-3">
+        {PERIODS.map((p) => (
+          <div key={p}>
+            <FieldLabel htmlFor={`${id}-${p}`}>{periodName(p)} (€)</FieldLabel>
+            <Input
+              id={`${id}-${p}`}
+              size="md"
+              inputMode="decimal"
+              autoComplete="off"
+              placeholder="No limit"
+              value={amounts[p]}
+              error={amounts[p].trim() !== "" && parseEuros(amounts[p]) === null}
+              onChange={(e) => onChange({ ...amounts, [p]: e.target.value })}
+            />
+          </div>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
 
 /** LimitFields edits the four limits of a budget, and the models it may call. */
 export function LimitFields({
@@ -24,28 +53,7 @@ export function LimitFields({
   const models = [...new Set([...offered, ...draft.models])].sort();
   return (
     <div className="space-y-4">
-      <fieldset>
-        <legend className="mb-2 text-xs text-fg-muted">
-          Limits in euros, before tax. Empty means no limit of its own; 0 blocks every call that is not free.
-        </legend>
-        <div className="grid grid-cols-2 gap-3">
-          {PERIODS.map((p) => (
-            <div key={p}>
-              <FieldLabel htmlFor={`${id}-${p}`}>{periodName(p)} (€)</FieldLabel>
-              <Input
-                id={`${id}-${p}`}
-                size="md"
-                inputMode="decimal"
-                autoComplete="off"
-                placeholder="No limit"
-                value={draft.amounts[p]}
-                error={draft.amounts[p].trim() !== "" && parseEuros(draft.amounts[p]) === null}
-                onChange={(e) => onChange({ ...draft, amounts: { ...draft.amounts, [p]: e.target.value } })}
-              />
-            </div>
-          ))}
-        </div>
-      </fieldset>
+      <AmountFields amounts={draft.amounts} onChange={(amounts) => onChange({ ...draft, amounts })} />
       <div className="space-y-2">
         <RadioGroup
           name={`${id}-models`}

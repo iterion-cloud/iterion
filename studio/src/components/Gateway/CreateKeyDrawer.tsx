@@ -11,6 +11,7 @@ import { useAuth } from "@/auth/AuthContext";
 import { createGatewayKey, creationOf, spendCreation, type GatewayIssued, type GatewayMember, type NewGatewayKey } from "@/api/llmGateway";
 
 import { personName } from "./budget";
+import { MOST, suggestedName, type KeyUser } from "./keyName";
 import { expiresAt, type Expiry } from "./expiry";
 import { ExpiryField } from "./ExpiryField";
 import { LimitFields } from "./LimitFields";
@@ -26,11 +27,14 @@ type Owner = "team" | "member" | "bot";
  */
 export function CreateKeyDrawer({
   team,
+  teamName,
   by,
   onIssued,
   onClose,
 }: {
   team: string;
+  /** For the suggested name. */
+  teamName: string;
   by: { self: string } | { members: GatewayMember[]; offered: string[] };
   onIssued: (issued: GatewayIssued) => void;
   onClose: () => void;
@@ -38,7 +42,10 @@ export function CreateKeyDrawer({
   const id = useId();
   const admin = "members" in by ? by : undefined;
   const { user } = useAuth();
-  const [name, setName] = useState("");
+  // Null follows the suggestion, until somebody writes their own.
+  const [written, setWritten] = useState<string | null>(null);
+  // The tool of a person, or the service that a key of the team is for.
+  const [purpose, setPurpose] = useState("");
   const [owner, setOwner] = useState<Owner>("team");
   const [member, setMember] = useState("");
   const [bot, setBot] = useState("");
@@ -48,6 +55,12 @@ export function CreateKeyDrawer({
   const { busy, failure, run, clear } = useGatewayWrite();
   // What the last try asked for, by whom.
   const [asked, setAsked] = useState("");
+
+  const person = admin ? admin.members.find((m) => m.user_id === member) : user;
+  const personal = !admin || owner === "member";
+  const usedBy: KeyUser = personal ? { person: person ?? {} } : owner === "bot" ? { bot } : { service: purpose };
+  const suggestion = suggestedName(teamName, usedBy, purpose);
+  const name = written ?? suggestion;
 
   const read = (): Omit<NewGatewayKey, "request"> | string => {
     const body: Omit<NewGatewayKey, "request"> = { name: name.trim() };
@@ -99,18 +112,6 @@ export function CreateKeyDrawer({
       }
     >
       <form id={id} className="space-y-4" onSubmit={(e) => void submit(e)}>
-        <div>
-          <FieldLabel htmlFor={`${id}-name`}>Name</FieldLabel>
-          <Input
-            id={`${id}-name`}
-            size="md"
-            maxLength={100}
-            autoComplete="off"
-            placeholder={admin ? "ci-documentation" : "my laptop"}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-          />
-        </div>
         {admin && (
           <>
             <RadioGroup
@@ -135,6 +136,42 @@ export function CreateKeyDrawer({
             )}
           </>
         )}
+        {(personal || owner === "team") && (
+          <div>
+            <FieldLabel htmlFor={`${id}-purpose`}>{personal ? "Tool" : "Service"}</FieldLabel>
+            <Input
+              id={`${id}-purpose`}
+              size="md"
+              maxLength={40}
+              autoComplete="off"
+              placeholder={personal ? "opencode" : "ci-documentation"}
+              value={purpose}
+              onChange={(e) => setPurpose(e.target.value)}
+            />
+          </div>
+        )}
+        <div>
+          <FieldLabel htmlFor={`${id}-name`}>Name</FieldLabel>
+          <Input
+            id={`${id}-name`}
+            size="md"
+            maxLength={MOST}
+            autoComplete="off"
+            aria-describedby={`${id}-name-help`}
+            placeholder={personal ? "team/firstname.lastname/tool" : "services/name/team"}
+            value={name}
+            onChange={(e) => setWritten(e.target.value)}
+          />
+          <p id={`${id}-name-help`} className="mt-1 text-xs text-fg-muted">
+            {written === null || written === suggestion ? (
+              "Suggested from who uses it and what for. You can change it."
+            ) : (
+              <button type="button" className="underline underline-offset-2 hover:text-fg-default" onClick={() => setWritten(null)}>
+                Use the suggested name
+              </button>
+            )}
+          </p>
+        </div>
         <ExpiryField value={expiry} onChange={setExpiry} />
         {admin && <LimitFields draft={draft} onChange={setDraft} offered={admin.offered} />}
         {invalid && <InlineBanner tone="danger" layout="inline">{invalid}</InlineBanner>}

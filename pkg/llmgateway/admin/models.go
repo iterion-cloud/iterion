@@ -292,11 +292,27 @@ func (a *Admin) Offer(ctx context.Context) (Offer, error) {
 // To returns the names an organization's keys may call, their own limits aside.
 func (o Offer) To(org string) []string {
 	names := []string{}
-	for _, m := range o.models {
-		p := o.providers[m.Targets[0].Provider]
-		if m.Enabled && len(o.lacks(m)) == 0 && (len(p.Orgs) == 0 || slices.Contains(p.Orgs, org)) {
-			names = append(names, m.Name)
-		}
+	for _, m := range o.Through(org) {
+		names = append(names, m.Name)
 	}
 	return names
+}
+
+// Through returns the models an organization's keys may call that every one of
+// budgets admits. One that nobody opened leaves none out: it will open without a
+// list of its own.
+func (o Offer) Through(org string, budgets ...ledger.Holder) []GatewayCallable {
+	out := []GatewayCallable{}
+	for _, m := range o.models {
+		t := m.Targets[0]
+		p := o.providers[t.Provider]
+		if !m.Enabled || len(o.lacks(m)) > 0 || len(p.Orgs) > 0 && !slices.Contains(p.Orgs, org) {
+			continue
+		}
+		if slices.ContainsFunc(budgets, func(h ledger.Holder) bool { return !h.Admits(m.Name) }) {
+			continue
+		}
+		out = append(out, GatewayCallable{Name: m.Name, Window: t.Window, MaxOutput: t.MaxOutput, Images: t.Images != catalog.ImagesRefused})
+	}
+	return out
 }

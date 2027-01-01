@@ -4,7 +4,7 @@ import { Meter } from "@/components/ui/Meter";
 import { formatDateTime } from "@/lib/format";
 import type { GatewayAbove, GatewayBudget } from "@/api/llmGateway";
 
-import { blockedAbove, limited, periodName, stopText, tightest, type LimitedWindow } from "./budget";
+import { blockedAbove, limited, onlyFreeAbove, periodName, stopText, tightest, type LimitedWindow } from "./budget";
 import { formatEuros, formatLeft, formatUsed } from "./money";
 
 // Nearly full at 80 %, and red once nothing is left: a call may need more than what
@@ -97,7 +97,7 @@ export function AboveBanner({ above }: { above: GatewayAbove }) {
   const reasons = blockedAbove(above);
   if (reasons.length === 0) return null;
   return (
-    <InlineBanner tone="warning" layout="inline" title="No call goes through now">
+    <InlineBanner tone="warning" layout="inline" title={onlyFreeAbove(above) ? "Only free calls go through now" : "No call goes through now"}>
       {reasons.join(" ")}
     </InlineBanner>
   );

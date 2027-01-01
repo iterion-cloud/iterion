@@ -7043,6 +7043,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/teams/{id}/gateway/member-limits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * PUT /api/teams/{id}/gateway/member-limits
+         * @description An administrator of the team or of its organization, or of the LLM gateway for it. The limits a new member of the team starts with. Those who have a budget keep theirs.
+         */
+        put: operations["putTeamsByIdGatewayMemberLimits"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/teams/{id}/gateway/members/{user_id}/limits": {
         parameters: {
             query?: never;
@@ -10269,6 +10291,12 @@ export interface components {
             stops?: components["schemas"]["GatewayStopView"][];
             windows: components["schemas"]["GatewayWindowView"][];
         };
+        GatewayCallable: {
+            images: boolean;
+            max_output: number;
+            name: string;
+            window: number;
+        };
         GatewayCatalogView: {
             models: components["schemas"]["GatewayModelView"][];
             providers: components["schemas"]["GatewayProviderView"][];
@@ -10347,6 +10375,12 @@ export interface components {
             member_keys: boolean;
             rev: number;
         };
+        GatewayMemberLimitsRequest: {
+            member_limits: {
+                [key: string]: number;
+            };
+            rev: number;
+        };
         GatewayMemberLine: {
             budget: components["schemas"]["GatewayBudgetView"];
             email?: string;
@@ -10405,11 +10439,11 @@ export interface components {
         GatewayMyTeamView: {
             above: components["schemas"]["GatewayAbove"];
             budget: components["schemas"]["GatewayBudgetView"];
+            callable_models: components["schemas"]["GatewayCallable"][];
             keys: components["schemas"]["GatewayKeyView"][];
             member_keys: boolean;
             name?: string;
             next?: string;
-            offered_models: string[];
             org_id: string;
             team_id: string;
         };
@@ -10494,8 +10528,13 @@ export interface components {
             above: components["schemas"]["GatewayAbove"];
             base_url?: string;
             budget: components["schemas"]["GatewayBudgetView"];
+            callable_models: components["schemas"]["GatewayCallable"][];
             member_keys: boolean;
+            member_limits: {
+                [key: string]: number;
+            };
             members: components["schemas"]["GatewayMemberLine"][];
+            name?: string;
             offered_models: string[];
             org_id: string;
             team_id: string;
@@ -28593,6 +28632,74 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["GatewayMemberKeysRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayBudgetView"];
+                };
+            };
+            /** @description gateway_invalid: no retry makes the request right */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    putTeamsByIdGatewayMemberLimits: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GatewayMemberLimitsRequest"];
             };
         };
         responses: {

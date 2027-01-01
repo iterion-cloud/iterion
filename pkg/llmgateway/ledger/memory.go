@@ -211,7 +211,7 @@ func (m *Memory) HoldersFrom(_ context.Context, prefix string, after HolderID, l
 }
 
 func (s Settings) copy() Settings {
-	s.Limits, s.Models = maps.Clone(s.Limits), slices.Clone(s.Models)
+	s.Limits, s.Models, s.MemberLimits = maps.Clone(s.Limits), slices.Clone(s.Models), maps.Clone(s.MemberLimits)
 	return s
 }
 

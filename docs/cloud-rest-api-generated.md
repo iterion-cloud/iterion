@@ -896,6 +896,7 @@ by `board_cloud_routes.go`, `board_forge.go`, `local_secrets_routes.go`, `mcp_bo
 | `POST` | `/api/teams/{id}/gateway/keys/{key_id}/rotate` | session | yes |
 | `PUT` | `/api/teams/{id}/gateway/keys/{key_id}/top-up` | session | yes |
 | `PUT` | `/api/teams/{id}/gateway/member-keys` | session | yes |
+| `PUT` | `/api/teams/{id}/gateway/member-limits` | session | yes |
 | `PUT` | `/api/teams/{id}/gateway/members/{user_id}/limits` | session | yes |
 | `PUT` | `/api/teams/{id}/gateway/members/{user_id}/pause` | session | yes |
 | `POST` | `/api/teams/{id}/gateway/members/{user_id}/reopen` | session | yes |

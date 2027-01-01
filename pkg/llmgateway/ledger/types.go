@@ -52,16 +52,21 @@ type Settings struct {
 	// MemberKeys lets the members of a team issue keys of their own. The ledger
 	// only keeps it.
 	MemberKeys bool `bson:"member_keys,omitempty"`
+	// MemberLimits are the limits that a member of a team starts with. The ledger
+	// only keeps them: it judges a member by the limits of their own holder.
+	MemberLimits map[Period]Micros `bson:"member_limits,omitempty"`
 }
 
 // Validate refuses limits that no holder can have.
 func (s Settings) Validate() error {
-	for p, v := range s.Limits {
-		if !slices.Contains(Periods, p) {
-			return fmt.Errorf("ledger: unknown period %q", p)
-		}
-		if v < 0 || v > MaxLimit {
-			return fmt.Errorf("ledger: %s limit %d is outside 0..%d", p, v, MaxLimit)
+	for _, limits := range []map[Period]Micros{s.Limits, s.MemberLimits} {
+		for p, v := range limits {
+			if !slices.Contains(Periods, p) {
+				return fmt.Errorf("ledger: unknown period %q", p)
+			}
+			if v < 0 || v > MaxLimit {
+				return fmt.Errorf("ledger: %s limit %d is outside 0..%d", p, v, MaxLimit)
+			}
 		}
 	}
 	return nil

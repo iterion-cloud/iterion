@@ -2,6 +2,7 @@ package admin
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -43,6 +44,45 @@ func TestTheStateOfABudget(t *testing.T) {
 		}
 		if v.State != c.state || strings.Join(says, " ") != c.says || Audited(h)["state"] != c.state {
 			t.Errorf("%s: %s because of %v, want %s because of %s", name, v.State, says, c.state, c.says)
+		}
+	}
+}
+
+func TestAnAuditRowSaysWhatAnAdministratorDecided(t *testing.T) {
+	h := ledger.Holder{Rev: 4, Settings: ledger.Settings{
+		Limits: map[ledger.Period]ledger.Micros{ledger.Day: 1}, Models: []string{"m"},
+		MemberKeys: true, MemberLimits: map[ledger.Period]ledger.Micros{ledger.Month: 2},
+	}}
+	want := map[string]any{
+		"rev": int64(4), "state": StateOpen, "limits": map[string]any{"day": int64(1)}, "models": []string{"m"},
+		"member_keys": true, "member_limits": map[string]any{"month": int64(2)},
+	}
+	if got := Audited(h); !reflect.DeepEqual(got, want) {
+		t.Errorf("%v, want %v", got, want)
+	}
+}
+
+// A budget above says that it has nothing left, and never how much it had.
+func TestTheStateOfABudgetAbove(t *testing.T) {
+	holder := ledger.Holder{ID: ledger.Team("t"), Rev: 1}
+	paused := holder
+	paused.Stops = map[ledger.Stop]ledger.Mark{ledger.StopPaused: {}}
+	window := func(limited bool, limit, spent, held ledger.Micros) ledger.Standing {
+		return ledger.Standing{Limited: limited, Limit: limit, Spent: spent, Held: held}
+	}
+	for name, c := range map[string]struct {
+		a    ledger.Account
+		want string
+	}{
+		"no limit":               {ledger.Account{Holder: holder, Windows: []ledger.Standing{window(false, 0, 9, 0)}}, StateOpen},
+		"something left":         {ledger.Account{Holder: holder, Windows: []ledger.Standing{window(true, 10, 8, 1)}}, StateOpen},
+		"all of it held":         {ledger.Account{Holder: holder, Windows: []ledger.Standing{window(true, 10, 9, 0), window(true, 10, 0, 10)}}, StateExhausted},
+		"a limit of zero":        {ledger.Account{Holder: holder, Windows: []ledger.Standing{window(true, 0, 0, 0)}}, StateExhausted},
+		"paused, and spent":      {ledger.Account{Holder: paused, Windows: []ledger.Standing{window(true, 1, 1, 0)}}, StatePaused},
+		"a budget nobody opened": {ledger.Account{}, StateUnopened},
+	} {
+		if got := AboveOf(c.a); got != c.want {
+			t.Errorf("%s: %s, want %s", name, got, c.want)
 		}
 	}
 }

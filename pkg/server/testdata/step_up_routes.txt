@@ -171,6 +171,7 @@ PUT /api/teams/{id}/gateway/keys/{key_id}/limits
 PUT /api/teams/{id}/gateway/keys/{key_id}/pause
 PUT /api/teams/{id}/gateway/keys/{key_id}/top-up
 PUT /api/teams/{id}/gateway/member-keys
+PUT /api/teams/{id}/gateway/member-limits
 PUT /api/teams/{id}/gateway/members/{user_id}/limits
 PUT /api/teams/{id}/gateway/members/{user_id}/pause
 PUT /api/teams/{id}/gateway/members/{user_id}/top-up

@@ -382,6 +382,7 @@ func testRefusal(t *testing.T, s rig) {
 	}
 	for _, bad := range []Settings{
 		{Limits: map[Period]Micros{"year": 1}}, {Limits: map[Period]Micros{Day: -1}}, {Limits: map[Period]Micros{Day: MaxLimit + 1}},
+		{MemberLimits: map[Period]Micros{"year": 1}}, {MemberLimits: map[Period]Micros{Day: -1}}, {MemberLimits: map[Period]Micros{Day: MaxLimit + 1}},
 	} {
 		if err := s.Configure(t.Context(), key, holder(t, s, key).Rev, bad); err == nil || errors.Is(err, ErrConflict) {
 			t.Errorf("settings %+v were accepted", bad)
@@ -392,7 +393,7 @@ func testRefusal(t *testing.T, s rig) {
 // testSettingsKept gives a holder every setting, as it is created and as it is
 // edited, then none.
 func testSettingsKept(t *testing.T, s rig) {
-	full := Settings{Limits: map[Period]Micros{Day: 1, Total: 0}, Models: []string{"m"}, MemberKeys: true}
+	full := Settings{Limits: map[Period]Micros{Day: 1, Total: 0}, Models: []string{"m"}, MemberKeys: true, MemberLimits: map[Period]Micros{Week: 2, Total: 0}}
 	for i := range reflect.TypeFor[Settings]().NumField() {
 		if reflect.ValueOf(full).Field(i).IsZero() {
 			t.Fatalf("this test leaves %s out", reflect.TypeFor[Settings]().Field(i).Name)
