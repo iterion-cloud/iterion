@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // APIError is the canonical typed error returned by provider clients
@@ -32,6 +33,10 @@ type APIError struct {
 	// transient-status set (408, 409, 429, 5xx). IsRetryable, not this
 	// field, is the verdict: it also refuses a deterministic refusal.
 	Retryable bool
+
+	// RetryAfter is the delay the provider asked for before another attempt,
+	// 0 when it named none.
+	RetryAfter time.Duration
 }
 
 // Error returns a stable string representation:

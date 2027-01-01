@@ -601,8 +601,8 @@ func TestIsContextWindowError_MarkerTable(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := isContextWindowError(tt.err); got != tt.want {
-				t.Errorf("isContextWindowError(%v) = %v, want %v", tt.err, got, tt.want)
+			if got := delegate.IsContextWindowError(tt.err); got != tt.want {
+				t.Errorf("delegate.IsContextWindowError(%v) = %v, want %v", tt.err, got, tt.want)
 			}
 		})
 	}

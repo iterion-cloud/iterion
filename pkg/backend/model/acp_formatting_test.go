@@ -141,7 +141,7 @@ func TestACPCancelDuringSetup(t *testing.T) {
 				}
 				cancel()
 				return ctx.Err()
-			})
+			}, nil)
 			var prompts, steps atomic.Int32
 			client := acptest.Provider(t, func(api.CreateMessageRequest) string { prompts.Add(1); return `{"text":"unused"}` })
 			client.Model = modelroute.ACPClaudeModel

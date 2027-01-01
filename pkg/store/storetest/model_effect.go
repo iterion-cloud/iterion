@@ -39,6 +39,43 @@ func testModelEffects(t *testing.T, s store.RunStore) {
 		check.won(result.Changed, err)
 	})
 
+	t.Run("Release", func(t *testing.T) {
+		check := modelEffectChecks{t, s}
+		const id = "effects-release"
+		a := correctionStart(t, s, id)
+		stale := store.RunExecutionAuthority{RunID: id, Epoch: "earlier"}
+		check.won(effects.ArmModelEffectIf(ctx, id, a, "left"))
+		check.won(effects.ArmModelEffectIf(ctx, id, a, "right"))
+		armed := check.load(id)
+		check.lost(effects.ReleaseModelEffectIf(ctx, id, stale, "left"))
+		check.lost(effects.ReleaseModelEffectIf(ctx, id, store.RunExecutionAuthority{RunID: "other", Epoch: a.Epoch}, "left"))
+		if ok, err := effects.ReleaseModelEffectIf(ctx, id, a, "a.b"); ok || err == nil {
+			t.Fatal("invalid effect key accepted")
+		}
+		if r := check.load(id); r.CASVersion != armed.CASVersion || len(r.PendingModelEffects) != 2 {
+			t.Fatal("a refused release changed the run")
+		}
+		check.won(effects.ReleaseModelEffectIf(ctx, id, a, "left"))
+		released := check.load(id)
+		if !a.Matches(released) || released.CASVersion == armed.CASVersion || !maps.Equal(released.PendingModelEffects, map[string]bool{"right": true}) {
+			t.Fatal("the release lost the grant or another reservation")
+		}
+		check.won(effects.ReleaseModelEffectIf(ctx, id, a, "left"))
+		if r := check.load(id); r.CASVersion != released.CASVersion {
+			t.Fatal("a repeated release changed the run")
+		}
+		if _, ok, err := store.AsRunExecutionStore(s).AcquireRunExecutionIf(ctx, id, executionExpected(released), store.ExecutionStart); ok || err != nil {
+			t.Fatalf("reacquired an unresolved invocation: ok=%v err=%v", ok, err)
+		}
+		check.won(effects.ReleaseModelEffectIf(ctx, id, a, "right"))
+		next, ok, err := store.AsRunExecutionStore(s).AcquireRunExecutionIf(ctx, id, executionExpected(check.load(id)), store.ExecutionStart)
+		check.won(ok, err)
+		check.lost(effects.ReleaseModelEffectIf(ctx, id, a, "right"))
+		if r := check.load(id); !next.Matches(r) || len(r.PendingModelEffects) != 0 {
+			t.Fatal("a run with no reservation left is not free to go on")
+		}
+	})
+
 	t.Run("ConcurrentAcquisition", func(t *testing.T) {
 		const id = "effects-race"
 		a := correctionStart(t, s, id)

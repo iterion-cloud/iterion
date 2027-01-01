@@ -88,6 +88,12 @@ var EphemeralCacheControl = api.EphemeralCacheControl
 // retry / classification logic on top.
 type APIError = api.APIError
 
+// NewHTTPError builds the APIError of a provider's non-2xx response.
+var NewHTTPError = api.NewHTTPError
+
+// RetryAfterDelay reads a response's Retry-After header, 0 when it has none.
+var RetryAfterDelay = api.RetryAfterDelay
+
 // IsRetryableStatus returns true for HTTP status codes that warrant a retry
 // (408, 409, 429, 5xx). Providers that build *APIError values populate the
 // Retryable field from this function.

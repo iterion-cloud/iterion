@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/backend/credroute"
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
@@ -94,6 +95,10 @@ type modelRelay struct {
 	limit, maxTokens, calls int
 	usage                   Usage
 	cause                   error
+	redact                  func(string) string
+	refusal                 error // the vendor's, to the last call, when the runner may call again
+	refused                 int   // calls the vendor refused
+	answered                bool  // a call was answered, in the asked form or not
 	completed               bool
 }
 
@@ -103,7 +108,7 @@ func newModelRelay(task delegate.Task, provider sandboxTurnProvider) *modelRelay
 		ceiling = defaultMaxTokens
 	}
 	return &modelRelay{provider: provider, spec: task.Model, limit: provider.SandboxCallLimit(), maxTokens: ceiling,
-		effort: coerceEffortForRoute(task.ReasoningEffort, modelroute.Parse(task.Model)), screen: task.ScreenModelText}
+		effort: coerceEffortForRoute(task.ReasoningEffort, modelroute.Parse(task.Model)), screen: task.ScreenModelText, redact: task.RedactSecrets}
 }
 
 // Refuse the whole payload if the runner included a known secret. A raw
@@ -149,6 +154,7 @@ func (r *modelRelay) request(ctx context.Context, data json.RawMessage) (json.Ra
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	r.refusal = nil
 	effort := r.effort
 	retrying := r.formatRetry != nil
 	if retrying {
@@ -176,7 +182,7 @@ func (r *modelRelay) request(ctx context.Context, data json.RawMessage) (json.Ra
 		if !retrying && ctx.Err() == nil && r.calls < r.limit && effortRank(effort) > effortRank("low") &&
 			len(reply) > 0 && bill.UnreportedCalls == 0 && !errtrack.IsAmbiguousEffect(err) && errors.As(err, &format) {
 			if next, offer := format.LowEffortRetry(); len(next) > 0 && len(offer) > 0 {
-				r.formatRetry = next
+				r.formatRetry, r.answered = next, true
 				return offer, nil
 			}
 		}
@@ -185,6 +191,24 @@ func (r *modelRelay) request(ctx context.Context, data json.RawMessage) (json.Ra
 		r.cause = errors.New("claw: sandbox model decision refused")
 		if errors.As(err, &unsupported) {
 			r.cause = relayUnsupported("sandbox model decision")
+		}
+		var refusal *api.APIError
+		if !errtrack.IsAmbiguousEffect(err) && errors.As(err, &refusal) {
+			r.refused++
+			r.cause = redactedThrough(r.redact, refusal)
+			// The runner's loop goes on as it does for a direct provider: it
+			// calls again, or compacts the conversation first, while the
+			// allowance lasts. It makes a formatting pass once, and settles
+			// the node without it.
+			again := delegate.IsContextWindowError(refusal) ||
+				refusal.IsRetryable() && !delegate.IsUsageWindow(clawUsageWindow(refusal, time.Now()))
+			if len(reply) > 0 && (retrying || again && r.calls < r.limit) {
+				if !retrying {
+					r.refusal = r.cause
+				}
+				r.cause = nil
+				return reply, nil
+			}
 		}
 		if errtrack.IsAmbiguousEffect(err) {
 			r.cause = errors.Join(errtrack.ErrAmbiguousEffect, r.cause)
@@ -199,6 +223,7 @@ func (r *modelRelay) request(ctx context.Context, data json.RawMessage) (json.Ra
 		}
 		return nil, r.cause
 	}
+	r.answered = true
 	return reply, nil
 }
 
@@ -222,16 +247,22 @@ func (r *modelRelay) record(b delegate.RelayUsage) bool {
 
 func (r *modelRelay) settle(ctx context.Context, out *delegate.Result, verdict *error) {
 	r.meter.drain()
+	// A node stopped in the wait that follows a refusal ends on its stop.
+	if r.cause == nil && *verdict != nil && ctx.Err() == nil {
+		r.cause = r.refusal
+	}
 	if r.formatRetry != nil && r.cause == nil {
 		r.cause = relayUnsupported("unfinished formatting retry")
 	}
 	if r.cause != nil {
-		*verdict = errors.Join(*verdict, r.cause)
+		// The launcher's cause comes first: the runner's names it without the
+		// vendor's words, and a reader takes the first it knows.
+		*verdict = errors.Join(r.cause, *verdict)
 	}
-	if r.calls == 0 && *verdict == nil {
+	if !r.answered && *verdict == nil {
 		*verdict = relayUnsupported("sandbox result without a model decision")
 	}
-	if !r.completed && r.calls > 0 {
+	if !r.completed && r.calls > r.refused {
 		// A charge, a decision, or its tool may have outlived the reply.
 		*verdict = errors.Join(errtrack.ErrAmbiguousEffect, *verdict)
 	}

@@ -88,7 +88,7 @@ func TestTurnThroughClawRejectsStaleDecisionsAndRetainsSpend(t *testing.T) {
 					return denied
 				}
 				return nil
-			})
+			}, nil)
 			probe := &turnProbe{fault: tc.fault, cwd: t.TempDir(), cancel: cancel}
 			p := &TurnProvider{Agent: Implementation{Name: "fixture", Version: "1"}, Model: probeModel, Open: probe.open}
 			reg := model.NewRegistry()

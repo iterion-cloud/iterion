@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"strconv"
@@ -282,7 +283,7 @@ func (c *Client) StreamResponse(ctx context.Context, req CreateMessageRequest) (
 		// falling back to exponential backoff when absent. Capped by
 		// maxRetryDelay so a pathological value can't block indefinitely.
 		delay := retryBaseDelay * time.Duration(1<<(attempt-1))
-		if ra := retryAfterDelay(resp.Header); ra > 0 {
+		if ra := RetryAfterDelay(resp.Header); ra > 0 {
 			delay = ra
 		}
 		if delay > maxRetryDelay {
@@ -647,11 +648,11 @@ func isRetryableStatus(code int) bool {
 	return code == 408 || code == 429 || code >= 500
 }
 
-// retryAfterDelay parses a Retry-After response header into a wait duration.
+// RetryAfterDelay parses a Retry-After response header into a wait duration.
 // Per RFC 7231 the value is either an integer count of seconds or an HTTP-date;
 // both forms are honored. Returns 0 when the header is absent or unparseable
 // (caller then uses its own backoff). A past HTTP-date yields 0.
-func retryAfterDelay(h http.Header) time.Duration {
+func RetryAfterDelay(h http.Header) time.Duration {
 	v := strings.TrimSpace(h.Get("Retry-After"))
 	if v == "" {
 		return 0
@@ -660,7 +661,7 @@ func retryAfterDelay(h http.Header) time.Duration {
 		if secs <= 0 {
 			return 0
 		}
-		return time.Duration(secs) * time.Second
+		return time.Duration(min(secs, math.MaxInt32)) * time.Second
 	}
 	if t, err := http.ParseTime(v); err == nil {
 		if d := time.Until(t); d > 0 {

@@ -868,7 +868,12 @@ func TestTurnImageUnprocessedRefusal(t *testing.T) {
 				}
 				return
 			}
+			armed, released := 0, 0
+			ctx = delegate.WithModelEffectGuard(ctx, func(context.Context) error { armed++; return nil }, func(context.Context) error { released++; return nil })
 			_, err := p.StreamResponse(ctx, req)
+			if armed != 1 || released != 1 {
+				t.Errorf("the effect of a call that never left is armed %d times and released %d", armed, released)
+			}
 			var refusal *delegate.ErrCapabilityUnsupported
 			if !errors.As(err, &refusal) || refusal.Capability != "image the CLI could not process, forwarded as a note" || errtrack.IsAmbiguousEffect(err) || inferences.Load() != 0 || expected.Load() != 2 {
 				t.Errorf("got %v after %d inferences, expected count %d; want a typed refusal before any vendor call", err, inferences.Load(), expected.Load())

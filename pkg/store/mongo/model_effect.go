@@ -29,6 +29,16 @@ func reserveModelResume(ctx context.Context, set bson.M) {
 // before the caller dispatches. A repeated arm must still match the grant,
 // and leaves the version untouched if the reservation is already present.
 func (s *Store) ArmModelEffectIf(ctx context.Context, id string, authority store.RunExecutionAuthority, effectID string) (bool, error) {
+	return s.reserveModelEffectIf(ctx, id, authority, effectID, true)
+}
+
+// ReleaseModelEffectIf removes the reservation under the same grant and the
+// same acknowledgement: a release that rolled back would refuse a sound resume.
+func (s *Store) ReleaseModelEffectIf(ctx context.Context, id string, authority store.RunExecutionAuthority, effectID string) (bool, error) {
+	return s.reserveModelEffectIf(ctx, id, authority, effectID, false)
+}
+
+func (s *Store) reserveModelEffectIf(ctx context.Context, id string, authority store.RunExecutionAuthority, effectID string, pending bool) (bool, error) {
 	if err := store.ValidateModelEffectID(effectID); err != nil {
 		return false, err
 	}
@@ -42,12 +52,15 @@ func (s *Store) ArmModelEffectIf(ctx context.Context, id string, authority store
 	}
 	filter := bson.M{"_id": id, "status": store.RunStatusRunning, "execution_epoch": authority.Epoch}
 	key := pendingModelEffectsField + "." + effectID
-	armed := bson.M{"$eq": bson.A{"$" + key, true}}
+	settled := bson.M{"$eq": bson.A{bson.M{"$ifNull": bson.A{"$" + key, false}}, pending}}
 	next := bson.M{"$add": bson.A{bson.M{"$ifNull": bson.A{"$version", 0}}, 1}}
 	set := bson.M{
 		key:          true,
-		"updated_at": bson.M{"$cond": bson.A{armed, "$updated_at", time.Now().UTC()}},
-		"version":    bson.M{"$cond": bson.A{armed, "$version", next}},
+		"updated_at": bson.M{"$cond": bson.A{settled, "$updated_at", time.Now().UTC()}},
+		"version":    bson.M{"$cond": bson.A{settled, "$version", next}},
+	}
+	if !pending {
+		set[key] = "$$REMOVE"
 	}
 	result, err := s.updateRunMetadataOn(ctx, s.majorityRuns(), id, filter, statusTransitionPipeline(set))
 	if err != nil {

@@ -251,9 +251,11 @@ func (c *Conn) readLoop() {
 	scanner := bufio.NewScanner(c.stream)
 	scanner.Buffer(make([]byte, 4096), c.options.MaxFrameBytes+1)
 	for scanner.Scan() {
+		// A frame already read is applied also when the connection closes
+		// meanwhile: it says what the peer did.
 		raw := scanner.Bytes()
 		var msg wireMessage
-		if len(raw) > c.options.MaxFrameBytes || (c.options.validateFrame != nil && !c.options.validateFrame(c.ctx, raw)) ||
+		if len(raw) > c.options.MaxFrameBytes || (c.options.validateFrame != nil && !c.options.validateFrame(context.WithoutCancel(c.ctx), raw)) ||
 			json.Unmarshal(raw, &msg) != nil || msg.JSONRPC != "2.0" {
 			c.fail(ErrProtocol)
 			return

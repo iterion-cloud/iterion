@@ -1221,7 +1221,7 @@ func GenerateObjectDirect[T any](ctx context.Context, client api.APIClient, opts
 			if e == nil && agg != nil {
 				e = agg.err
 			}
-			if e == nil || !isContextWindowError(e) {
+			if e == nil || !delegate.IsContextWindowError(e) {
 				break
 			}
 			compacted, _, ok := forceCompactLadder(msgs, o.CompactPreserveRecent)

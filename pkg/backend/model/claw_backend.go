@@ -1505,7 +1505,7 @@ func (b *ClawBackend) retryLoop(ctx context.Context, nodeID string, fn func() (d
 		if attempt >= maxAttempts {
 			break
 		}
-		delay := b.retry.backoff(attempt - 1)
+		delay := b.retry.delay(attempt-1, err)
 
 		if b.hooks.OnLLMRetry != nil {
 			b.hooks.OnLLMRetry(nodeID, RetryInfo{

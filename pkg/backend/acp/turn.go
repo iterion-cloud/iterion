@@ -212,14 +212,32 @@ func (p TurnProvider) decide(ctx context.Context, req api.CreateMessageRequest) 
 		_ = launch.Stream.Close()
 		return nil, p.unsupported("authoritative per-call accounting")
 	}
-	result, snap, runErr := p.run(ctx, launch, instructions, string(input), images)
+	turn, settle := context.WithCancel(ctx)
+	defer settle()
+	if launch.gateway != nil {
+		launch.gateway.settleWith(settle)
+	}
+	result, snap, runErr := p.run(turn, launch, instructions, string(input), images)
 	if launch.gateway != nil && launch.gateway.disarm() && runErr != nil {
 		runErr = errors.Join(errtrack.ErrAmbiguousEffect, runErr)
 	}
+	acted := errors.Is(runErr, errAgentActed) || len(snap.Tools) != 0
 	// The CLI's reaction to the refused request is a consequence: the
 	// refusal, made before any vendor call, is the turn's outcome.
 	if launch.gateway != nil && launch.gateway.unprocessedImage() {
-		return nil, p.unsupported("image the CLI could not process, forwarded as a note")
+		refusal := p.unsupported("image the CLI could not process, forwarded as a note")
+		if acted {
+			return nil, refusal
+		}
+		return nil, withoutEffect(ctx, refusal)
+	}
+	// A vendor's error status decides the turn: nothing was generated, so the
+	// agent had no answer to act on. An agent that acted all the same leaves
+	// the outcome undecided.
+	if launch.gateway != nil && !acted {
+		if refusal := launch.gateway.refusedByVendor(); refusal != nil {
+			return nil, withoutEffect(ctx, refusal)
+		}
 	}
 	if runErr != nil && !errtrack.IsAmbiguousEffect(runErr) {
 		if errors.Is(runErr, ErrUnsupported) {
@@ -266,7 +284,20 @@ func (p TurnProvider) decide(ctx context.Context, req api.CreateMessageRequest) 
 	return &turnDecision{receipt: receipt, answer: result.Text, blocks: blocks}, nil
 }
 
-func (p TurnProvider) run(ctx context.Context, launch TurnLaunch, system json.RawMessage, input string, images []promptImage) (Candidate, Snapshot, error) {
+// withoutEffect is the outcome of a turn that generated nothing, once the effect
+// reserved for it is given back.
+func withoutEffect(ctx context.Context, outcome error) error {
+	if err := delegate.ReleaseModelEffect(ctx); err != nil {
+		return errors.Join(errtrack.ErrAmbiguousEffect, err, outcome)
+	}
+	return outcome
+}
+
+// errAgentActed marks the failure of a turn whose agent asked for a permission,
+// a file or a terminal, or reported a tool of its own.
+var errAgentActed = errors.New("acp: the agent acted by itself")
+
+func (p TurnProvider) run(ctx context.Context, launch TurnLaunch, system json.RawMessage, input string, images []promptImage) (_ Candidate, _ Snapshot, failure error) {
 	var attempted atomic.Bool
 	client := NewClient(launch.Stream, ClientOptions{validateFrame: validTurnFrame, MaxFrameBytes: launch.MaxFrameBytes, Request: func(_ context.Context, method string, _ json.RawMessage) (any, *RPCError) {
 		attempted.Store(true)
@@ -294,6 +325,20 @@ func (p TurnProvider) run(ctx context.Context, launch TurnLaunch, system json.Ra
 		return Candidate{}, Snapshot{}, err
 	}
 	id := session.SessionID
+	defer func() {
+		if failure == nil {
+			return
+		}
+		// No inference starts for a turn that failed. Then the reader applies
+		// the frames it received, which say what the agent did.
+		if launch.gateway != nil {
+			launch.gateway.disarm()
+		}
+		_ = client.Close()
+		if client.acted() {
+			failure = errors.Join(errAgentActed, failure)
+		}
+	}()
 	if launch.Configure != nil {
 		if err := launch.Configure(ctx, client, id); err != nil {
 			return Candidate{}, Snapshot{}, err
@@ -311,7 +356,7 @@ func (p TurnProvider) run(ctx context.Context, launch TurnLaunch, system json.Ra
 		return Candidate{}, Snapshot{}, err
 	}
 	if !delegate.AdmitModelCall(ctx) {
-		return Candidate{}, Snapshot{}, context.Canceled
+		return Candidate{}, Snapshot{}, withoutEffect(ctx, context.Canceled)
 	}
 	if launch.gateway != nil && !launch.gateway.arm() {
 		return Candidate{}, Snapshot{}, p.unsupported("inference during setup")

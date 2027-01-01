@@ -86,6 +86,13 @@ spec.ACPProviders = []acp.TurnProvider{claude, codex}
   d'émettre le premier appel. Les identifiants sont attribués côté client.
   Les appels passent ensuite par le dispatcher de claw. Cette convention
   de sortie est propre à iterion, distincte de MCP et du protocole ACP.
+- Un statut HTTP d'erreur (400 et plus) du fournisseur est une issue connue :
+  rien n'a été généré. Le tour s'arrête sans attendre les relances de la CLI
+  et rend le [refus typé](../pkg/backend/acp/vendor_reply.go) d'un fournisseur
+  direct : la boucle de claw relance un refus passager, après le délai que le
+  fournisseur demande (une minute au plus), et compacte une conversation trop
+  longue. Une redirection, une réponse perdue ou un agent qui a agi de
+  lui-même laissent l'issue indéterminée.
 - Toute soumission d'issue indéterminée arrête les retries et le fallback.
   La fermeture est une seconde vérification de la décision après `Wait`.
   Un relevé récupéré après coupure conserve sa valeur. Sans relevé fiable,
@@ -110,6 +117,11 @@ par ligne s'applique à l'enveloppe entière. Les [deux extrémités](../pkg/bac
 vérifient le modèle et la décision. Le lanceur vérifie le plafond de sortie,
 l'effort et, si fourni, le filtre du run sur les champs JSON décodés.
 Aucun environnement de fournisseur n'est transmis par le relais.
+D'un refus du fournisseur, le runner lit s'il peut rappeler, après quel délai,
+ou que la conversation est trop longue, jamais les mots : le lanceur les garde
+et rend la cause au run. Chaque rappel compte dans le plafond. La passe de mise
+en forme, faite une seule fois, se termine sur son refus comme en processus. Un
+résultat est refusé si le fournisseur n'a répondu à aucun appel du runner.
 L'isolation des montages, des autres variables du conteneur et de la
 paire de CLI reste à la charge de l'hôte.
 
@@ -140,6 +152,15 @@ une autre branche dispose de sa propre réservation. Le stockage sur
 acquitte cette réservation dans la même écriture que le successeur, la
 sélection durable du routeur ou la pause qui conserve la conversation.
 Un reçu comptable seul ne suffit pas.
+
+Un refus du fournisseur [rend la réservation](../pkg/runtime/model_effect.go)
+quand il vaut pour tous les appels du nœud : le run finit avec la cause du
+refus et [se reprend](../pkg/runtime/acp_vendor_refusal_test.go) une fois
+celui-ci levé, comme avec un fournisseur direct. Un seul appel servi, ou la
+réponse à une pause, garde la réservation : un outil a pu agir, et le run finit
+en `AMBIGUOUS_EFFECT` plutôt que de rejouer le nœud, et aucune route de
+`fallbacks:` ne le reprend de son prompt. Il en va de même quand le refus d'une
+branche en arrête une autre en plein appel.
 
 Une réponse à une pause du délégué peut déclencher un outil approuvé
 avant le premier prompt. La prise en charge de la pause réserve donc la
@@ -220,7 +241,7 @@ refus volontaire. Ces résultats ne valent pas admission en production.
 | P16 | `adapted` sous-appels Codemode via le même dispatcher et plafond du parent ; [isolation réseau et nettoyage](../scripts/test-acp-kind.sh) vérifiés sur le cluster kind jetable | `unknown` confinement en production |
 | P17 | `adapted` répertoires et environnements de qualification vierges ; deux tenants d'un même runner reçoivent des lanceurs et réponses distincts, le résolveur n'étant appelé que pour le couple tenant/run admis ([deux tenants](../pkg/runner/acp_test.go)) ; [isolation guarantee](../pkg/runner/run_workspace_test.go) : chaque run sans dépôt travaille dans un dossier à lui, vide au départ, qui ne contient que ses propres skills et disparaît avec lui, et son bot retrouve sa mémoire d'un run à l'autre ; les agents [écrivent sur le tableau de leur équipe](../pkg/runner/board_agent_test.go), que le run suivant de l'équipe retrouve ; ce qu'un run garde sur le runner hors de son espace de travail (coffre des outils de masquage, mode plan, état des CLI, jetons MCP) est [dans un dossier à lui](../pkg/runner/run_state_test.go), qui disparaît quand le run est fini ; sur le store Mongo, la mémoire d'un agent `acp/` (blocs `memory:` de chaque visibilité, `MEMORY.md` d'`auto_memory:`) est [celle de son équipe](../pkg/runner/memory_agent_mongo_test.go), que l'agent d'une autre équipe ne voit ni n'écrase, et un bot [retrouve la sienne](../pkg/runner/memory_agent_test.go) à chaque clone du même dépôt ; celle d'un nœud en bac à sable [reste chez le lanceur](../cmd/iterion/claw_runner_memory_test.go), que son runner appelle | `unknown` en production |
 | P18 | `adapted` [runner local sans réseau](../internal/acprunnertest/isolated_runner.go), montages en lecture seule, et [témoin réseau](../pkg/backend/acp/isolated/kubernetes_clilive_test.go) entre pods du cluster kind : sortie et entrée bloquées dans le namespace invité, identité 65534, aucun jeton de compte de service ni volume partagé ; [rendu Helm](../charts/iterion/acp_test.go) du namespace invité, des seuls verbes du runner et des refus de configuration | `unknown` isolation multi-tenant dans le placement de production |
-| P19 | `adapted` refus typés et [pas de relance sur effet ambigu](../pkg/backend/model/ambiguous_recovery_test.go), y compris après perte du lanceur avant checkpoint sur disque et Mongo ; [progression d'outil ACP](../pkg/backend/model/acp_retry_progress_test.go) conservée entre relances et arrêt sans requalification de la classe fournisseur ([classification](../pkg/backend/model/acp_runtime_classification_test.go)) | `unknown` classification complète des erreurs natives |
+| P19 | `adapted` refus typés, dont le [refus HTTP du fournisseur](../pkg/backend/model/acp_vendor_refusal_test.go) relancé ou rendu avec sa cause, en processus comme [depuis un conteneur](../cmd/iterion/claw_runner_vendor_refusal_test.go), et [run repris](../pkg/runtime/acp_vendor_refusal_test.go) quand le fournisseur a refusé tous les appels du nœud, et [pas de relance sur effet ambigu](../pkg/backend/model/ambiguous_recovery_test.go), y compris après perte du lanceur avant checkpoint sur disque et Mongo ; [progression d'outil ACP](../pkg/backend/model/acp_retry_progress_test.go) conservée entre relances et arrêt sans requalification de la classe fournisseur ([classification](../pkg/backend/model/acp_runtime_classification_test.go)) | `unknown` erreurs natives hors statut HTTP : panne en cours de réponse, erreurs propres aux CLI ; un refus qui suit un appel servi finit le run en `AMBIGUOUS_EFFECT`, là où un fournisseur direct rejoue le nœud |
 | P20 | `adapted` événements claw et compteurs de l'exécuteur indépendants du texte ; provenance du financeur (clé de run ou partagée) portée par les événements et le règlement ([métrage](../pkg/runner/acp_meter_test.go), [financement](../pkg/backend/model/acp_funding_test.go)) ; le rapport de coût Studio groupe les modèles `acp/` épinglés sous le fournisseur que leur paire dépense et l'aperçu d'événement montre canal, emplacement et empreinte abrégée de clé lorsque l'API les sert ([rapport](../studio/src/hooks/useRunReport.test.ts), [aperçu](../studio/src/components/Runs/eventLog/eventModel.test.ts)) ; sur le flux d'événements et l'en-tête qu'émet un run ACP réel des deux paires épinglées (bundle scellé, clé de run et clé partagée, `acp.Host` avec le [pair en mémoire](../internal/acptest/pinned.go) ; [fixtures tenues à l'émission, horloges et ids normalisés](../pkg/runner/acp_studio_fixture_test.go)), Studio compte coût et jetons une seule fois, montre coût, jetons et modèle `acp/` dans le détail du nœud, groupe le rapport sous le fournisseur dépensé, montre canal, emplacement et empreinte abrégée sur chaque événement d'étape et de délégation dans la vue de l'opérateur local ou d'un super-admin (l'API retire l'empreinte aux autres, [portée](../pkg/server/credential_descriptors_test.go)), la puce « ran on » `claw · acp/<modèle>`, et sur le canevas l'id fil seul, identique à celui de la route directe, la route `acp/` restant dans l'infobulle ([projections](../studio/src/components/Runs/acpRunProjections.test.tsx)) ; l'API des capacités d'effort répond, pour une paire `acp/` sous `backend: claw`, la matrice de son profil, sans défaut, et garde la réponse du registre pour `claude_code` ([capacités](../pkg/server/effort_acp_test.go)) | `unknown` puces d'en-tête `fp` et « paid by » (empreintes et paliers posés par le publieur cloud, absents d'un run du runner), tranches `folded_spend`, `FallbacksUsedRow` et agrégats cloud (dépense par clé, usage d'équipe, analytique des runs) |
 
 À la pause et à la fin, Q05 lit tout fichier du store, chaque route GET

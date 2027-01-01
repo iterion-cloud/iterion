@@ -23,7 +23,6 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/backend/secretguard"
 	"github.com/iterion-cloud/iterion/pkg/backend/tool"
 	"github.com/iterion-cloud/iterion/pkg/errtrack"
-	"github.com/iterion-cloud/iterion/pkg/internal/strutil"
 )
 
 // ---------------------------------------------------------------------------
@@ -919,25 +918,6 @@ const maxContextCompactRetries = 4
 // real window is unknown.
 var contextRetryTargets = []int{256_000, 128_000, 64_000, 32_000}
 
-// contextWindowMarkers identifies a backend's rejection of a request
-// for exceeding the model's context window. claw's markers live in an
-// internal package, so we mirror them here (provider-agnostic).
-var contextWindowMarkers = []string{
-	"context_length_exceeded", "maximum context length", "context window",
-	"context length", "too many tokens", "prompt is too long",
-	"input is too long", "request is too large",
-}
-
-// isContextWindowError reports whether err is the backend rejecting a
-// request for exceeding the model's context window.
-func isContextWindowError(err error) bool {
-	// A context limit in a joined error cannot authorize replay.
-	if err == nil || errtrack.IsAmbiguousEffect(err) {
-		return false
-	}
-	return strutil.ContainsAnyFold(err.Error(), contextWindowMarkers)
-}
-
 // forceCompactToTokens force-compacts messages to a target token budget,
 // independent of the model's advertised window. Returns the compacted
 // slice and true only when it actually shrank the history (so the caller
@@ -998,7 +978,7 @@ func callWithContextRetry(ctx context.Context, client api.APIClient, opts Genera
 		if e == nil {
 			return agg, nil
 		}
-		if !isContextWindowError(e) || attempt >= maxContextCompactRetries {
+		if !delegate.IsContextWindowError(e) || attempt >= maxContextCompactRetries {
 			return agg, e
 		}
 		compacted, target, ok := forceCompactLadder(*messages, opts.CompactPreserveRecent)

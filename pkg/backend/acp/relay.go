@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
@@ -31,9 +33,42 @@ type relayFailure struct {
 	Formatting  bool `json:"formatting,omitempty"`
 	Unsupported bool `json:"unsupported"`
 	Ambiguous   bool `json:"ambiguous"`
+	// Status is the vendor's error status of a call that may be made again,
+	// after the delay it asked for.
+	Status       int   `json:"status,omitempty"`
+	RetryAfterMs int64 `json:"retry_after_ms,omitempty"`
+	// Network marks such a call the vendor blames on its network or its load,
+	// which the runner's loop retries for longer.
+	Network bool `json:"network,omitempty"`
+	// ContextWindow marks a conversation the vendor refused for its length: the
+	// runner's loop compacts it and calls again.
+	ContextWindow bool `json:"context_window,omitempty"`
+}
+
+// refusedCall is what the runner reads of a vendor's refusal, never its words.
+func refusedCall(refusal *api.APIError) relayFailure {
+	switch {
+	case refusal.IsRetryable():
+		return relayFailure{Status: refusal.StatusCode, RetryAfterMs: refusal.RetryAfter.Milliseconds(), Network: delegate.IsNetworkError(refusal)}
+	case delegate.IsContextWindowError(refusal):
+		return relayFailure{ContextWindow: true}
+	}
+	return relayFailure{}
 }
 
 func (f relayFailure) cause() error {
+	if api.IsRetryableStatus(f.Status) && f.RetryAfterMs >= 0 && f == (relayFailure{Status: f.Status, RetryAfterMs: f.RetryAfterMs, Network: f.Network}) {
+		message := "refused by the vendor"
+		if f.Network {
+			message = "network error at the vendor"
+		}
+		refusal := api.NewHTTPError("acp", f.Status, message, "")
+		refusal.RetryAfter = time.Duration(f.RetryAfterMs) * time.Millisecond
+		return refusal
+	}
+	if f == (relayFailure{ContextWindow: true}) {
+		return api.NewHTTPError("acp", http.StatusBadRequest, "the conversation exceeds the context window", "")
+	}
 	if f.Formatting && !f.Unsupported && !f.Ambiguous {
 		return &formattingRefusal{}
 	}
@@ -63,6 +98,16 @@ func decodeRelay(ctx context.Context, data json.RawMessage, dst any) bool {
 	}
 	encoded, err := json.Marshal(dst)
 	return err == nil && (bytes.Equal(data, encoded) || sameJSON(data, encoded))
+}
+
+// vendorRefusalOf is the vendor's refusal a turn ended with, nil when it ended
+// otherwise or left its outcome undecided.
+func vendorRefusalOf(err error) *api.APIError {
+	var refusal *api.APIError
+	if errtrack.IsAmbiguousEffect(err) || !errors.As(err, &refusal) {
+		return nil
+	}
+	return refusal
 }
 
 // Match claw's request builder. Only a forced tool suppresses thinking.
@@ -135,7 +180,12 @@ func (p TurnProvider) RelayTurn(ctx context.Context, data json.RawMessage, maxTo
 		if errors.As(err, &failed) {
 			reply.Receipt = &failed.receipt
 		}
-		err = reply.Failure.cause()
+		// The launcher keeps the vendor's refusal.
+		if refusal := vendorRefusalOf(err); refusal != nil {
+			*reply.Failure = refusedCall(refusal)
+		} else {
+			err = reply.Failure.cause()
+		}
 		if reply.Failure.Ambiguous && reply.Receipt == nil {
 			bill.UnreportedCalls = 1
 		}

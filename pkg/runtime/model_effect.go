@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 	"github.com/iterion-cloud/iterion/pkg/store"
@@ -27,6 +28,7 @@ type modelEffect struct {
 	authority store.RunExecutionAuthority
 	bank      store.ModelEffectStore
 	id        string
+	calls     int // armed, and not released since
 	sealed    bool
 }
 
@@ -36,17 +38,17 @@ func missingModelAuthority(context.Context) error {
 
 func (rs *runState) withModelEffect(ctx context.Context) context.Context {
 	if rs == nil {
-		return delegate.WithModelEffectGuard(ctx, missingModelAuthority)
+		return delegate.WithModelEffectGuard(ctx, missingModelAuthority, nil)
 	}
 	if rs.modelEffect == nil {
 		x := correctionExecutionFromContext(ctx)
 		if x == nil || x.authority.RunID != rs.runID {
-			return delegate.WithModelEffectGuard(ctx, missingModelAuthority)
+			return delegate.WithModelEffectGuard(ctx, missingModelAuthority, nil)
 		}
 		rs.modelEffect = &modelEffect{authority: x.authority, bank: store.AsModelEffectStore(x.runs)}
 	}
 	ctx = store.WithInboxOwner(ctx, rs.modelEffect.authority)
-	return delegate.WithModelEffectGuard(ctx, rs.modelEffect.arm)
+	return delegate.WithModelEffectGuard(ctx, rs.modelEffect.arm, rs.modelEffect.release)
 }
 
 func (m *modelEffect) arm(ctx context.Context) error {
@@ -66,6 +68,33 @@ func (m *modelEffect) arm(ctx context.Context) error {
 	if !ok {
 		return errCorrectionOwnershipLost
 	}
+	m.calls++
+	return nil
+}
+
+// release undoes one arm. The reservation goes with the last of them: it stays
+// while any other call of the invocation was answered, or may have been. A
+// release that is not recorded leaves the reservation, which refuses a replay.
+func (m *modelEffect) release(ctx context.Context) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.sealed || m.calls == 0 {
+		return nil
+	}
+	if m.calls--; m.calls > 0 {
+		return nil
+	}
+	// The refusal is a fact also when the node was stopped since.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	ok, err := m.bank.ReleaseModelEffectIf(ctx, m.authority.RunID, m.authority, m.id)
+	if err != nil {
+		return fmt.Errorf("runtime: release model effect: %w", err)
+	}
+	if !ok {
+		return errCorrectionOwnershipLost
+	}
+	m.id = ""
 	return nil
 }
 

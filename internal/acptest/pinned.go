@@ -23,7 +23,13 @@ import (
 // adapter reports it. No process, listener or network is involved: the
 // gateway address is a loopback placeholder the launcher validates and
 // never dials, and the guest paths are never touched.
-func PinnedProvision(t fixture) acp.Provision {
+func PinnedProvision(t fixture) acp.Provision { return pinnedProvision(t, false) }
+
+// RetryingProvision is PinnedProvision with a CLI that keeps retrying a request
+// its gateway refuses, until the launcher ends the turn.
+func RetryingProvision(t fixture) acp.Provision { return pinnedProvision(t, true) }
+
+func pinnedProvision(t fixture, retries bool) acp.Provision {
 	return func(_ context.Context, pair acp.Pair, limits acp.Limits) (acp.Sandbox, error) {
 		return acp.Sandbox{
 			Node: "/usr/bin/node", Adapter: "/opt/acp/adapter.js", CLI: "/usr/bin/" + pair.CLI.Name,
@@ -31,7 +37,7 @@ func PinnedProvision(t fixture) acp.Provision {
 			Gateway: "http://127.0.0.1:9",
 			Start: func(_ context.Context, program acp.Program) (io.ReadWriteCloser, error) {
 				a, b := net.Pipe()
-				peer := &pinnedPeer{t: t, pair: pair, limits: limits, gateway: program.Handler, ready: make(chan *acp.Conn, 1)}
+				peer := &pinnedPeer{t: t, pair: pair, limits: limits, retries: retries, gateway: program.Handler, ready: make(chan *acp.Conn, 1)}
 				conn := acp.NewConn(b, acp.ConnOptions{Request: peer.request})
 				peer.ready <- conn
 				t.Cleanup(func() { _ = conn.Close() })
@@ -46,6 +52,7 @@ type pinnedPeer struct {
 	t       fixture
 	pair    acp.Pair
 	limits  acp.Limits
+	retries bool
 	gateway http.Handler
 	ready   chan *acp.Conn
 	system  string
@@ -109,6 +116,11 @@ func (p *pinnedPeer) prompt(ctx context.Context, params json.RawMessage) (any, *
 	call.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	p.gateway.ServeHTTP(rec, call)
+	if rec.Code != http.StatusOK && p.retries {
+		p.gateway.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodPost, path, bytes.NewReader(body)))
+		<-ctx.Done()
+		return nil, &acp.RPCError{Code: -32603, Message: "upstream refused"}
+	}
 	if rec.Code != http.StatusOK {
 		p.t.Errorf("gateway refused the turn: status %d", rec.Code)
 		return nil, &acp.RPCError{Code: -32603, Message: "upstream refused"}

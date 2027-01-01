@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 )
 
 // ModelInput carries only the conversation to the runner's resolved upstream.
@@ -52,6 +53,11 @@ type turnGateway struct {
 	// every attached image as an image block.
 	unprocessed bool
 	reply       ModelReply
+	// refusal is the error status the vendor answered the only request with.
+	refusal *api.APIError
+	// settle ends the turn once its outcome is known without the CLI, which
+	// would retry a refused request for minutes.
+	settle context.CancelFunc
 }
 
 func (g *turnGateway) arm() bool {
@@ -59,6 +65,12 @@ func (g *turnGateway) arm() bool {
 	defer g.mu.Unlock()
 	g.armed = !g.closed && !g.refused && !g.started
 	return g.armed
+}
+
+func (g *turnGateway) settleWith(settle context.CancelFunc) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.settle = settle
 }
 
 func (g *turnGateway) disarm() bool {
@@ -80,6 +92,17 @@ func (g *turnGateway) unprocessedImage() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.closed && !g.started && g.unprocessed
+}
+
+// refusedByVendor is the vendor's refusal of the turn's only request, nil when
+// there was none. No other request can follow it: the gateway is closed.
+func (g *turnGateway) refusedByVendor() *api.APIError {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.closed {
+		return nil
+	}
+	return g.refusal
 }
 
 func (g *turnGateway) confirms(text string) bool {
@@ -133,7 +156,14 @@ func (g *turnGateway) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	g.mu.Lock()
 	g.reply, g.settled = reply, err == nil
 	g.skipped = errors.Is(err, errBeforeDispatch)
+	settle := g.settle
+	if !errors.As(err, &g.refusal) {
+		settle = nil
+	}
 	g.mu.Unlock()
+	if settle != nil {
+		settle()
+	}
 }
 
 var (

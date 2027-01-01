@@ -458,6 +458,23 @@ func TestRetryDelegateLoop_ContextCancelStopsBackoff(t *testing.T) {
 	}
 }
 
+// TestRetryDelegateLoop_WaitsTheProvidersDelay stops the loop in its wait, which
+// is the one the provider asked for.
+func TestRetryDelegateLoop_WaitsTheProvidersDelay(t *testing.T) {
+	t.Parallel()
+	e := newTestExecutorForRetry(3)
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	var waits []time.Duration
+	e.hooks.OnDelegateRetry = func(_ string, info DelegateInfo) { waits = append(waits, info.Delay); stop() }
+	_, err := e.retryDelegateLoop(ctx, "node1", "claw", false, func() (delegate.Result, error) {
+		return delegate.Result{}, &clawapi.APIError{StatusCode: 503, Message: "service unavailable", Retryable: true, RetryAfter: 30 * time.Second}
+	})
+	if !errors.Is(err, context.Canceled) || len(waits) != 1 || waits[0] != 30*time.Second {
+		t.Errorf("waits %v, then %v", waits, err)
+	}
+}
+
 func TestRetryDelegateLoop_OnDelegateRetryHookFires(t *testing.T) {
 	t.Parallel()
 	e := newTestExecutorForRetry(3)

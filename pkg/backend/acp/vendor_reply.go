@@ -4,11 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 	"github.com/iterion-cloud/iterion/pkg/backend/modelroute"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/textclip"
 )
 
 // A missing or malformed counter must never silently become zero.
@@ -81,6 +86,43 @@ func vendorReply(ctx context.Context, model string, data []byte) (ModelReply, bo
 		text = ""
 	}
 	return ModelReply{Receipt: r, Text: text}, true
+}
+
+// refusalBodyWait bounds the reading of a refusal's body: its status is enough.
+const refusalBodyWait = 5 * time.Second
+
+// vendorRefusal is the error status a vendor answered an inference with, typed
+// as a direct provider types it. The vendor generated nothing. Its words are the
+// type, the code and the message of its error object, and only they are read: a
+// body of another form may hold anything. No word is added to them, because the
+// classifiers of a failure read them.
+func vendorRefusal(model string, resp *http.Response) *api.APIError {
+	vendor := "anthropic"
+	if model == modelroute.ACPCodexModel {
+		vendor = "openai"
+	}
+	var body struct {
+		Error struct {
+			Type, Code any
+			Message    string
+		}
+	}
+	stop := time.AfterFunc(refusalBodyWait, func() { _ = resp.Body.Close() })
+	defer stop.Stop()
+	var words []string
+	if data, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10)); err == nil && json.Unmarshal(data, &body) == nil {
+		for _, word := range []any{body.Error.Type, body.Error.Code, body.Error.Message} {
+			if s, _ := word.(string); s != "" {
+				words = append(words, s)
+			}
+		}
+	}
+	if len(words) == 0 {
+		words = []string{"no reason given"}
+	}
+	refusal := api.NewHTTPError(vendor, resp.StatusCode, textclip.Clip(strings.Join(words, ": "), 1<<10, "..."), "")
+	refusal.RetryAfter = api.RetryAfterDelay(resp.Header)
+	return refusal
 }
 
 func responsesText(value any) string {

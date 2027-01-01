@@ -51,6 +51,7 @@ type Client struct {
 	sessions     map[string]*sessionState
 	changed      chan struct{}
 	handler      Handler
+	requested    bool // the agent sent a request
 }
 
 func NewClient(stream io.ReadWriteCloser, options ClientOptions) *Client {
@@ -85,18 +86,32 @@ func (c *Client) notification(method string, params json.RawMessage) error {
 	c.signal()
 	return err
 }
+
+// acted reports whether the agent sent a request, or reported a tool, in any
+// session, as far as the reader went.
+func (c *Client) acted() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, s := range c.sessions {
+		if len(s.Tools) != 0 {
+			return true
+		}
+	}
+	return c.requested
+}
 func (c *Client) requestStarted(_ string, params json.RawMessage) func(error) {
 	var p struct {
 		SessionID string `json:"sessionId"`
 	}
 	_ = json.Unmarshal(params, &p)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.requested = true
 	if p.SessionID == "" {
 		return nil
 	}
-	c.mu.Lock()
 	c.session(p.SessionID).PendingRequests++
 	c.signal()
-	c.mu.Unlock()
 	return func(err error) {
 		if err != nil {
 			return

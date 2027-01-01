@@ -2059,18 +2059,18 @@ func TestIsContextWindowError(t *testing.T) {
 		"request is too large",
 	}
 	for _, s := range yes {
-		if !isContextWindowError(fmt.Errorf("%s", s)) {
-			t.Errorf("isContextWindowError(%q) = false, want true", s)
+		if !delegate.IsContextWindowError(fmt.Errorf("%s", s)) {
+			t.Errorf("delegate.IsContextWindowError(%q) = false, want true", s)
 		}
 	}
 	no := []string{"connection refused", "rate limit exceeded", "401 unauthorized", ""}
 	for _, s := range no {
-		if isContextWindowError(fmt.Errorf("%s", s)) {
-			t.Errorf("isContextWindowError(%q) = true, want false", s)
+		if delegate.IsContextWindowError(fmt.Errorf("%s", s)) {
+			t.Errorf("delegate.IsContextWindowError(%q) = true, want false", s)
 		}
 	}
-	if isContextWindowError(nil) {
-		t.Error("isContextWindowError(nil) = true, want false")
+	if delegate.IsContextWindowError(nil) {
+		t.Error("delegate.IsContextWindowError(nil) = true, want false")
 	}
 }
 

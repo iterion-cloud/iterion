@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 )
 
 // ErrCompactionUnsupported is the sentinel ClawExecutor.Compact returns
@@ -168,6 +169,17 @@ func (rp RetryPolicy) backoffBase() time.Duration {
 		return DefaultBackoffBase
 	}
 	return rp.BackoffBase
+}
+
+// delay is the wait before attempt n (0-indexed) of a call that ended with err:
+// the backoff, or the longer delay the provider asked for, up to a minute.
+func (rp RetryPolicy) delay(attempt int, err error) time.Duration {
+	delay := rp.backoff(attempt)
+	var refusal *api.APIError
+	if errors.As(err, &refusal) {
+		delay = max(delay, min(refusal.RetryAfter, time.Minute))
+	}
+	return delay
 }
 
 // backoff returns the delay for attempt n (0-indexed) with jitter.

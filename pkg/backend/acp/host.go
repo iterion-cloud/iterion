@@ -138,6 +138,9 @@ func (h Host) infer(ctx context.Context, w http.ResponseWriter, key string, in M
 
 	if resp.StatusCode != http.StatusOK {
 		w.WriteHeader(http.StatusBadGateway)
+		if resp.StatusCode >= http.StatusBadRequest {
+			return ModelReply{}, vendorRefusal(in.Model, resp)
+		}
 		return ModelReply{}, ErrIndeterminate
 	}
 	limit := h.MaxResponseBytes

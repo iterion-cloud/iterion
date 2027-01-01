@@ -354,7 +354,7 @@ func (e *ClawExecutor) retryDelegateLoopChain(ctx context.Context, nodeID string
 		if attempt >= maxAttempts {
 			break
 		}
-		delay := e.retry.backoff(attempt - 1)
+		delay := e.retry.delay(attempt-1, err)
 
 		e.logger.Warn("[%s#%d/%s] %s — delegate retry %d/%d after error: %v (backoff %s)",
 			nodeID, LoopIterationFromContext(ctx), backendName, retryReason(err), attempt, maxAttempts-1, err, delay.Round(time.Millisecond))
@@ -1702,7 +1702,12 @@ func (e *ClawExecutor) dispatchChain(
 		// route's: a later route is handed the same pinned conversation, or
 		// none and then runs the node from its prompt, redoing the parent's
 		// work before the fork point. No later route may serve it.
-		if ctx.Err() != nil || errtrack.IsAmbiguousEffect(err) || acpProgressEffected(progress) || IsForkReplayRefusal(err) {
+		//
+		// Nor may one follow a native agent resumed on an operator's answer:
+		// the tools it ran before it asked are in the conversation the later
+		// route is not handed.
+		answered := progress != nil && origin.ResumePendingToolUseID != ""
+		if ctx.Err() != nil || errtrack.IsAmbiguousEffect(err) || acpProgressEffected(progress) || answered || IsForkReplayRefusal(err) {
 			return stop(err)
 		}
 		cat := delegate.ClassifyFallback(err, isDelegateRetryable(err))

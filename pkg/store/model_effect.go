@@ -12,6 +12,10 @@ import (
 // reservation is idempotent while its original execution is still running.
 type ModelEffectStore interface {
 	ArmModelEffectIf(ctx context.Context, id string, authority RunExecutionAuthority, effectID string) (bool, error)
+	// ReleaseModelEffectIf drops a reservation none of whose dispatches had an
+	// effect, as only the execution that armed it can know. Releasing one that
+	// is gone is idempotent.
+	ReleaseModelEffectIf(ctx context.Context, id string, authority RunExecutionAuthority, effectID string) (bool, error)
 }
 
 // AsModelEffectStore resolves the capability through transparent decorators.
@@ -114,6 +118,30 @@ func (s *FilesystemRunStore) ArmModelEffectIf(ctx context.Context, id string, au
 		r.PendingModelEffects = make(map[string]bool)
 	}
 	r.PendingModelEffects[effectID] = true
+	r.UpdatedAt = time.Now().UTC()
+	err = s.writeRunLockedContext(ctx, r, false, &authority.Epoch)
+	return err == nil, err
+}
+
+func (s *FilesystemRunStore) ReleaseModelEffectIf(ctx context.Context, id string, authority RunExecutionAuthority, effectID string) (bool, error) {
+	if err := ValidateModelEffectID(effectID); err != nil {
+		return false, err
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	r, unlock, err := s.lockExistingRunMetadata(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	if !authority.Matches(r) {
+		return false, nil
+	}
+	if !r.PendingModelEffects[effectID] {
+		return true, nil
+	}
+	delete(r.PendingModelEffects, effectID)
 	r.UpdatedAt = time.Now().UTC()
 	err = s.writeRunLockedContext(ctx, r, false, &authority.Epoch)
 	return err == nil, err
