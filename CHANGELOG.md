@@ -3,6 +3,25 @@
 Generated from Conventional Commits at each release. Older majors are archived
 under [docs/changelog/](https://github.com/iterion-cloud/iterion/tree/main/docs/changelog).
 
+## [7.69.0](https://github.com/iterion-cloud/iterion/compare/v7.68.0...v7.69.0) (2027-01-01)
+
+### Features
+
+* **llm-gateway:** who used what, by day, at every level (ADR-196) ([#4907](https://github.com/iterion-cloud/iterion/issues/4907)) ([abd89b1](https://github.com/iterion-cloud/iterion/commit/abd89b128c04f95f0f0717675fd0b76fd5da634e)), references [#4820](https://github.com/iterion-cloud/iterion/issues/4820)
+
+    <details><summary>why</summary>
+
+    The platform, an organization, a team and each member read the calls, the tokens and the cost of theirs, by person, key, model or day, over any days of the last 25 months: in the studio, as a CSV file and with `iterion remote gateway usage`.
+
+    </details>
+* **studio:** find and manage fifty people and a hundred keys in the gateway (ADR-196) ([#4908](https://github.com/iterion-cloud/iterion/issues/4908)) ([fecc2c8](https://github.com/iterion-cloud/iterion/commit/fecc2c8662925c5920a73e3cbb1f303718d7aa21)), references [#4820](https://github.com/iterion-cloud/iterion/issues/4820)
+
+    <details><summary>why</summary>
+
+    The members, the teams, the organizations and the keys can be searched and put in order: by name, by what they spent this month, by who is the nearest to a limit. A list is read to its end, so that a search covers all of it, and fifty rows are drawn at once. The row that somebody is in stays with its form, whatever is read meanwhile. A member's line leads to their keys.
+
+    </details>
+
 ## [7.68.0](https://github.com/iterion-cloud/iterion/compare/v7.67.0...v7.68.0) (2027-01-01)
 
 ### Features
