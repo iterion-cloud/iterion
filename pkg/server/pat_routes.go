@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/identity"
 	"github.com/iterion-cloud/iterion/pkg/pat"
 )
@@ -29,6 +30,7 @@ import (
 // token may make.
 func (s *Server) registerPATRoutes() {
 	s.mux.Handle("GET /api/me/tokens", s.requireAuth(http.HandlerFunc(s.handleListPATs)))
+	s.mux.Handle("POST /api/me/gateway-provision-tokens", s.requireAuth(http.HandlerFunc(s.handleCreateProvisionPAT)))
 	s.mux.Handle("POST /api/me/tokens", s.requireAuth(http.HandlerFunc(s.handleCreatePAT)))
 	s.mux.Handle("DELETE /api/me/tokens/{token_id}", s.requireAuth(s.gateDerivation(auth.ChangeCredential, s.handleRevokePAT)))
 	s.mux.Handle("POST /api/me/tokens/{token_id}/regenerate", s.requireAuth(s.gateDerivation(auth.MintPAT, s.handleRegeneratePAT)))
@@ -150,7 +152,11 @@ func (s *Server) clampPATExpiry(now time.Time, expiresAt *time.Time) *time.Time 
 // could not complete — revokes the token before its plaintext is ever shown;
 // the response is then written here and ok is false.
 func (s *Server) mintPATRow(w http.ResponseWriter, r *http.Request, id auth.Identity, t pat.Token, replace, lifetime string) (plaintext string, minted pat.Token, ok bool) {
-	plaintext, hash, last4, fp, err := pat.MintToken()
+	mint := pat.MintToken
+	if t.GatewayProvision {
+		mint = pat.MintGatewayProvisionToken
+	}
+	plaintext, hash, last4, fp, err := mint()
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "mint token: %v", err)
 		return "", pat.Token{}, false
@@ -160,6 +166,9 @@ func (s *Server) mintPATRow(w http.ResponseWriter, r *http.Request, id auth.Iden
 	t.TokenHash, t.TokenLast4, t.Fingerprint = hash, last4, fp
 	if s.authSvc.RecordsEnabled() {
 		kind := "mint-pat"
+		if t.GatewayProvision {
+			kind = "mint-gateway-provision-pat"
+		}
 		if replace != "" {
 			kind = "regenerate-pat"
 		}
@@ -185,7 +194,7 @@ func (s *Server) mintPATRow(w http.ResponseWriter, r *http.Request, id auth.Iden
 				if s.patDisabledByFloor(old, u, now) {
 					return errPATFloor
 				}
-				if old.TeamID != t.TeamID || old.Name != t.Name || !old.StandsFor(u) || s.patIsDead(old, now) {
+				if old.GatewayProvision || old.TeamID != t.TeamID || old.Name != t.Name || !old.StandsFor(u) || s.patIsDead(old, now) {
 					return pat.ErrRevoked
 				}
 				retired, err := s.pats.RevokeIfLive(w.Context(), replace, time.Now().UTC())
@@ -259,6 +268,16 @@ func (s *Server) patWriteAnswered(w http.ResponseWriter, r *http.Request, id str
 }
 
 func (s *Server) handleCreatePAT(w http.ResponseWriter, r *http.Request) {
+	s.createPAT(w, r, false)
+}
+
+// A separate route prevents a server that ignores unknown JSON fields from
+// silently minting an unrestricted credential for a provisioning client.
+func (s *Server) handleCreateProvisionPAT(w http.ResponseWriter, r *http.Request) {
+	s.createPAT(w, r, true)
+}
+
+func (s *Server) createPAT(w http.ResponseWriter, r *http.Request, provision bool) {
 	id, _ := auth.FromContext(r.Context())
 	// A token is minted from a live session only: never from a personal
 	// access token (403 — it is pinned, and a child would escape its pin and
@@ -271,8 +290,19 @@ func (s *Server) handleCreatePAT(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req createPATReq
-	if !decodeJSON(w, r, &req) {
+	if err := readJSONStrict(r, &req); err != nil {
+		httpError(w, http.StatusBadRequest, "invalid request: %v", err)
 		return
+	}
+	if provision {
+		if id.Credential != auth.CredentialAccessToken {
+			httpError(w, http.StatusForbidden, "an interactive session is required")
+			return
+		}
+		if req.TeamID == "" {
+			httpError(w, http.StatusBadRequest, "team_id required for gateway provisioning")
+			return
+		}
 	}
 	req.Name = strings.TrimSpace(req.Name)
 	if req.Name == "" {
@@ -329,6 +359,20 @@ func (s *Server) handleCreatePAT(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if provision {
+		allowed, err := s.canManageTeamOrFail(r.Context(), id, req.TeamID)
+		if err != nil {
+			s.identityFailure(w, r, err)
+			return
+		}
+		if !allowed {
+			httpError(w, http.StatusForbidden, "gateway provisioning requires team administration")
+			return
+		}
+		if !s.gatewayRight(w, r, mfa.ScopeForTeam("", req.TeamID), mfa.ManageGateway) {
+			return
+		}
+	}
 	now := time.Now().UTC()
 	var expiresAt *time.Time
 	if req.ExpiresInDays > 0 {
@@ -337,15 +381,16 @@ func (s *Server) handleCreatePAT(w http.ResponseWriter, r *http.Request) {
 	}
 	expiresAt = s.clampPATExpiry(now, expiresAt)
 	plaintext, t, ok := s.mintPATRow(w, r, id, pat.Token{
-		Name:      req.Name,
-		TeamID:    req.TeamID,
-		CreatedAt: now,
-		ExpiresAt: expiresAt,
+		GatewayProvision: provision,
+		Name:             req.Name,
+		TeamID:           req.TeamID,
+		CreatedAt:        now,
+		ExpiresAt:        expiresAt,
 	}, "", strconv.Itoa(req.ExpiresInDays))
 	if !ok {
 		return
 	}
-	s.auditTenant(r, id.TeamID, "pat.created", "token", t.ID, map[string]any{"name": t.Name, "team_pin": t.TeamID, "expires_at": expiresAt})
+	s.auditTenant(r, id.TeamID, "pat.created", "token", t.ID, map[string]any{"name": t.Name, "team_pin": t.TeamID, "gateway_provision": t.GatewayProvision, "expires_at": expiresAt})
 	// A team-pinned token binds the caller's future org scope too — the
 	// server owns the team→org fact, so state it in the response instead
 	// of leaving clients to re-derive it from the org tree.
@@ -491,6 +536,10 @@ func (s *Server) handleRegeneratePAT(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UTC()
+	if old.GatewayProvision {
+		s.httpErrorCode(w, r, http.StatusConflict, "pat_provision_reissue", "create a new dedicated provisioning token instead")
+		return
+	}
 	if old.RevokedAt != nil && !s.authSvc.RecordsEnabled() {
 		s.httpErrorCode(w, r, http.StatusConflict, "pat_revoked", "token %s is revoked: create a new token instead", tokenID)
 		return
@@ -852,7 +901,7 @@ func (s *Server) verifyPAT(ctx context.Context, presented string) (pat.Token, er
 		// row exists for this hash.
 		return pat.Token{}, patReadFailure("read the token row", err, "token invalid")
 	}
-	if !pat.VerifyToken(presented, t.TokenHash) {
+	if !pat.VerifyToken(presented, t.TokenHash) || t.GatewayProvision != pat.IsGatewayProvisionToken(presented) || (t.GatewayProvision && t.TeamID == "") {
 		return pat.Token{}, errors.New("token invalid")
 	}
 	now := time.Now().UTC()
@@ -949,14 +998,15 @@ func (s *Server) patStanding(ctx context.Context, t pat.Token) (auth.Identity, i
 		TeamID: teamID,
 		// OrgID without OrgRole: the token grants what its TEAM membership
 		// grants, never an org-level role the user did not put on it.
-		OrgID:        orgID,
-		Role:         role,
-		IsSuperAdmin: u.IsSuperAdmin,
-		Credential:   auth.CredentialPAT,
-		CredentialID: t.ID,
-		ExpiresAt:    expires,
-		TeamPin:      teamPin,
-		OrgPin:       orgPin,
+		OrgID:            orgID,
+		Role:             role,
+		IsSuperAdmin:     u.IsSuperAdmin,
+		Credential:       auth.CredentialPAT,
+		CredentialID:     t.ID,
+		GatewayProvision: t.GatewayProvision,
+		ExpiresAt:        expires,
+		TeamPin:          teamPin,
+		OrgPin:           orgPin,
 	}
 	if s.authSvc == nil {
 		return auth.Identity{}, identity.User{}, errors.New("auth: missing PAT standing service")

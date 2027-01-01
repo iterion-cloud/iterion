@@ -40,6 +40,8 @@ func llmGatewaySchemas() map[string]routeOp {
 			description: team + " Opens again the access of a member who left the team and came back."},
 		"GET /api/teams/{id}/gateway/keys": {response: gatewayadmin.GatewayKeysView{}, errors: errors, query: after,
 			description: team + " The team's keys, a page at a time, never their secrets."},
+		"POST /api/teams/{id}/gateway/keys/provision": {request: GatewayProvisionRequest{}, response: GatewayProvisionResult{}, errors: errors,
+			description: "An administrator of both the gateway and the team provisions a bot key directly into the team vault for one repository and model. Requires a dedicated gateway provisioning token or session. Returns IDs only."},
 		"POST /api/teams/{id}/gateway/keys": {request: gatewayadmin.GatewayCreateKeyRequest{}, response: gatewayadmin.GatewayIssuedView{}, errors: errors,
 			description: team + " A member issues one for themselves if the team lets them. The secret is in this answer alone. From a session only: a personal access token issues no key."},
 		"PATCH /api/teams/{id}/gateway/keys/{key_id}": {request: gatewayadmin.GatewayEditKeyRequest{}, response: gatewayadmin.GatewayKeyView{}, errors: errors,

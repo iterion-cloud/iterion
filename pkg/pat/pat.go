@@ -4,7 +4,8 @@
 //
 // Security model (v1): a PAT authenticates AS its owning user — it
 // inherits the user's role (including super-admin) within the
-// resolved team. There are no granular scopes yet (v2); mitigations
+// resolved team. Gateway provisioning PATs reach only the provisioning
+// route for their pinned team. General mitigations
 // are the optional team pin — which BOUNDS the token to one team and to
 // that team's org, at every authorization gate, not just at the team it
 // authenticates with — the optional expiry, the ITERION_PAT_MAX_TTL
@@ -25,6 +26,7 @@ package pat
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"strings"
@@ -58,6 +60,8 @@ type Token struct {
 	TokenHash   string `bson:"token_hash" json:"-"`
 	TokenLast4  string `bson:"token_last4" json:"token_last4"`
 	Fingerprint string `bson:"fingerprint,omitempty" json:"fingerprint,omitempty"`
+	// GatewayProvision binds this credential to the team provisioning route.
+	GatewayProvision bool `bson:"gateway_provision,omitempty" json:"gateway_provision,omitempty"`
 	// TeamID optionally pins the token to one team: requests authenticate
 	// with that team active (membership re-checked at every use) AND reach
 	// no other team — nor any organization but that team's. The pin is
@@ -260,16 +264,41 @@ type Store interface {
 // MintToken returns a fresh PAT plaintext (shown once) plus the
 // at-rest fields. Same primitives as webhook tokens.
 func MintToken() (plaintext, hash, last4, fingerprint string, err error) {
-	tok, _, err := auth.GenerateRandomToken(32)
+	return mintToken(TokenPrefix)
+}
+
+const provisionPrefix = TokenPrefix + "gp_"
+const tokenBytes = 32
+
+// MintGatewayProvisionToken uses a distinct wire shape and storage namespace.
+// A replica that knows only ordinary PATs cannot find this row on rollback.
+func MintGatewayProvisionToken() (plaintext, hash, last4, fingerprint string, err error) {
+	return mintToken(provisionPrefix)
+}
+
+func mintToken(prefix string) (plaintext, hash, last4, fingerprint string, err error) {
+	tok, _, err := auth.GenerateRandomToken(tokenBytes)
 	if err != nil {
 		return "", "", "", "", err
 	}
-	plaintext = TokenPrefix + tok
-	return plaintext, auth.HashRefreshToken(plaintext), secrets.Last4(plaintext), secrets.FingerprintSHA256(plaintext), nil
+	plaintext = prefix + tok
+	return plaintext, HashToken(plaintext), secrets.Last4(plaintext), secrets.FingerprintSHA256(plaintext), nil
 }
 
 // HashToken maps a presented plaintext to its storage hash.
-func HashToken(presented string) string { return auth.HashRefreshToken(presented) }
+func HashToken(presented string) string {
+	hash := auth.HashRefreshToken(presented)
+	if IsGatewayProvisionToken(presented) {
+		return "gateway_provision:" + hash
+	}
+	return hash
+}
+
+// IsGatewayProvisionToken also checks length: an ordinary 32-byte random
+// payload may itself start with gp_. Its unpadded base64url form is 43 bytes.
+func IsGatewayProvisionToken(presented string) bool {
+	return len(presented) == len(provisionPrefix)+base64.RawURLEncoding.EncodedLen(tokenBytes) && strings.HasPrefix(presented, provisionPrefix)
+}
 
 // VerifyToken constant-time compares a presented token against a
 // stored hash.
@@ -277,7 +306,7 @@ func VerifyToken(presented, storedHash string) bool {
 	if presented == "" || storedHash == "" {
 		return false
 	}
-	return subtle.ConstantTimeCompare([]byte(auth.HashRefreshToken(presented)), []byte(storedHash)) == 1
+	return subtle.ConstantTimeCompare([]byte(HashToken(presented)), []byte(storedHash)) == 1
 }
 
 func (r Token) snapshot() Token {

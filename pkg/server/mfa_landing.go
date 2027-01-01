@@ -136,7 +136,7 @@ func (s *Server) requestLanding(w http.ResponseWriter, r *http.Request, id auth.
 				return s.teamLanding(w, r, team)
 			}
 		}
-	case "POST /api/me/tokens":
+	case "POST /api/me/tokens", "POST /api/me/gateway-provision-tokens":
 		var req createPATReq
 		if !replaySelector(w, r, &req) {
 			return mfa.Scope{}, false

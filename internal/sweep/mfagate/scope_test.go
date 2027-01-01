@@ -37,7 +37,7 @@ func meLanding(method, path string) string {
 		if method == "POST" {
 			return "requested-org"
 		}
-	case "/api/me/tokens":
+	case "/api/me/tokens", "/api/me/gateway-provision-tokens":
 		if method == "POST" {
 			return "pin-or-platform"
 		}

@@ -18,7 +18,7 @@ func remoteTools() []Tool {
 	return []Tool{
 		{
 			Name:        "remote_status",
-			Description: "Show the logged-in remote iterion instance, account and active org/team, the client's own version (client_version) and what the instance runs (server.version, server.commit, read from GET /api/server/info). When the instance does not tell its version, server is absent and server_info_error says why; the status still answers. Call this first to confirm remote connectivity; if it errors, log in with `iterion remote login <url>` (or set ITERION_REMOTE_URL + ITERION_REMOTE_TOKEN).",
+			Description: "Show the logged-in remote iterion instance, account and active org/team, the client's own version (client_version) and what the instance runs (server.version, server.commit, read from GET /api/server/info). When the instance does not tell its version, server is absent and server_info_error says why; the status still answers. Except with a provision-only token (call remote_gateway_provision directly), call this first to confirm remote connectivity; if it errors, log in with `iterion remote login <url>` (or set ITERION_REMOTE_URL + ITERION_REMOTE_TOKEN).",
 			ReadOnly:    true,
 			InputSchema: json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`),
 			handler:     handleRemoteStatus,
@@ -163,6 +163,34 @@ func remoteTools() []Tool {
   "additionalProperties": false
 }`),
 			handler: handleRemoteOpenAPI,
+		},
+		{
+			Name:        "remote_gateway_provision",
+			Description: "Provision a team gateway key directly into a sealed bot credential. Start a separate MCP process with ITERION_REMOTE_URL and the dedicated provisioning token injected as ITERION_REMOTE_TOKEN by a secret manager. Do not pass a token in arguments or change your saved login. Returns only key_id and credential_id. Retry the identical request with the same request_id.",
+			InputSchema: json.RawMessage(`{
+  "type": "object",
+  "properties": {
+    "team_id": {"type":"string"}, "request_id": {"type":"string"},
+    "name": {"type":"string"}, "bot": {"type":"string", "description":"Catalog bot ID"},
+    "repo": {"type":"string", "description":"Canonical repository path, lowercase without .git or surrounding slashes (org/news)"}, "model": {"type":"string"}
+  },
+  "required": ["team_id","request_id","name","bot","repo","model"],
+  "additionalProperties": false
+}`),
+			handler: handleRemoteGatewayProvision,
+		},
+		{
+			Name:        "remote_gateway_keys_list",
+			Description: "List one page of team gateway key IDs, revisions, states and expiry times. Pass next as after for the next page.",
+			ReadOnly:    true,
+			InputSchema: json.RawMessage(`{"type":"object","properties":{"team_id":{"type":"string"},"after":{"type":"string"}},"required":["team_id"],"additionalProperties":false}`),
+			handler:     handleRemoteGatewayKeysList,
+		},
+		{
+			Name:        "remote_gateway_revoke",
+			Description: "Permanently revoke one gateway key by team and key ID. This cannot be undone.",
+			InputSchema: json.RawMessage(`{"type":"object","properties":{"team_id":{"type":"string"},"key_id":{"type":"string"}},"required":["team_id","key_id"],"additionalProperties":false}`),
+			handler:     handleRemoteGatewayRevoke,
 		},
 		{
 			Name:        "remote_runs_launch",

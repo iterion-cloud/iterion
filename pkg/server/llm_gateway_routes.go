@@ -48,8 +48,8 @@ func (s *Server) registerLLMGatewayRoutes() {
 	s.mux.Handle("POST /api/teams/{id}/gateway/members/{user_id}/reopen", s.requireAuth(http.HandlerFunc(s.handleReopenGatewayMember)))
 
 	s.mux.Handle("GET /api/teams/{id}/gateway/keys", s.requireAuth(http.HandlerFunc(s.handleListGatewayKeys)))
-	// A key outlives the session that issues it, like a webhook's token, so a
-	// personal access token issues none (auth.MintTeamToken).
+	s.mux.Handle("POST /api/teams/{id}/gateway/keys/provision", s.requireAuth(http.HandlerFunc(s.handleProvisionGatewayBot)))
+	// Only a session can receive a bearer. Dedicated agent tokens receive references only.
 	s.mux.Handle("POST /api/teams/{id}/gateway/keys", s.requireAuth(s.gateDerivation(auth.MintTeamToken, s.handleCreateGatewayKey)))
 	s.mux.Handle("POST /api/teams/{id}/gateway/keys/{key_id}/rotate", s.requireAuth(s.gateDerivation(auth.MintTeamToken, s.handleRotateGatewayKey)))
 	s.mux.Handle("POST /api/teams/{id}/gateway/keys/{key_id}/end-overlap", s.requireAuth(http.HandlerFunc(s.handleEndGatewayKeyOverlap)))

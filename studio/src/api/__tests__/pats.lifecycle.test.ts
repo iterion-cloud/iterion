@@ -11,6 +11,7 @@ vi.mock("@/api/typed", async () => {
 import { apiGet, apiPost } from "@/api/typed";
 import { ApiError } from "@/api/client";
 import {
+  createGatewayProvisionToken,
   createMyToken,
   enableMyToken,
   listMyTokens,
@@ -54,6 +55,39 @@ describe("PAT act receipts", () => {
   it("accepts a receipt for re-enabling, which delivers no plaintext", async () => {
     vi.mocked(apiPost).mockResolvedValueOnce(receipt as never);
     await expect(enableMyToken(base.id)).resolves.toEqual(receipt);
+  });
+});
+
+describe("gateway provisioning tokens", () => {
+  const input = { name: base.name, team_id: "team", expires_in_days: 7 };
+  const pat = { ...base, team_id: input.team_id, gateway_provision: true };
+
+  it("uses the dedicated endpoint and preserves the scope on delivery and listing", async () => {
+    vi.mocked(apiPost).mockResolvedValueOnce({ pat, token: "fixture" } as never);
+    await expect(createGatewayProvisionToken(input)).resolves.toEqual({ pat, token: "fixture" });
+    expect(apiPost).toHaveBeenCalledWith("/api/me/gateway-provision-tokens", { body: input });
+    vi.mocked(apiGet).mockResolvedValueOnce({ tokens: [pat] } as never);
+    await expect(listMyTokens()).resolves.toEqual([pat]);
+  });
+
+  it("never falls back to creating an ordinary PAT on an older server", async () => {
+    vi.mocked(apiPost).mockRejectedValueOnce(new ApiError(404, "not found"));
+    await expect(createGatewayProvisionToken(input)).rejects.toThrow("not found");
+    expect(apiPost).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([{ ...base, team_id: input.team_id }, { ...pat, team_id: "other" }])(
+    "withholds delivery unless both scope and team match: %o", async (returned) => {
+      vi.mocked(apiPost).mockResolvedValueOnce({ pat: returned, token: "fixture" } as never);
+      await expect(createGatewayProvisionToken(input)).rejects.toThrow(/Revoke the token/);
+    },
+  );
+
+  it("requires a team and never delivers a receipt as a token", async () => {
+    await expect(createGatewayProvisionToken({ ...input, team_id: " " })).rejects.toThrow(/Choose a team/);
+    expect(apiPost).not.toHaveBeenCalled();
+    vi.mocked(apiPost).mockResolvedValueOnce({ done: true, act_id: "a".repeat(32) } as never);
+    await expect(createGatewayProvisionToken(input)).rejects.toThrow(/Revoke it and create another/);
   });
 });
 

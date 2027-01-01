@@ -325,6 +325,7 @@ var chokepointRefusalDescriptions = map[int]string{
 var gatedRouteChokepointCodes = map[string][]int{
 	"POST /api/auth/me/team/{team_id}":                   {http.StatusUnauthorized, http.StatusForbidden},
 	"POST /api/auth/me/org/{org_id}":                     {http.StatusUnauthorized, http.StatusForbidden},
+	"POST /api/me/gateway-provision-tokens":              {http.StatusUnauthorized, http.StatusForbidden},
 	"POST /api/me/tokens":                                {http.StatusUnauthorized, http.StatusForbidden},
 	"POST /api/ws/ticket":                                {http.StatusUnauthorized, http.StatusForbidden},
 	"GET /api/me/sso/{provider}/link/start":              {http.StatusUnauthorized, http.StatusForbidden},

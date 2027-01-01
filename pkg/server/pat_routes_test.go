@@ -289,3 +289,75 @@ func TestW3001FinalRevocationSurvivesASecondDisable(t *testing.T) {
 		t.Fatal("repeated disable changed the row")
 	}
 }
+
+func TestPATGatewayProvision(t *testing.T) {
+	gatewayScenario(t, func(f *gatewayFixture) {
+		const issue = "/api/me/gateway-provision-tokens"
+		const target = "/api/teams/tx/gateway/keys/provision"
+		const body = `{"name":"provision","team_id":"tx","expires_in_days":1}`
+		call := func(bearer, method, path, body string, status int) *httptest.ResponseRecorder {
+			f.Helper()
+			w := f.ask(bearer, method, path, body)
+			if w.Code != status {
+				f.Fatalf("%s %s: got %d, want %d", method, path, w.Code, status)
+			}
+			return w
+		}
+		admin := f.bearers["teamadmin"]
+		call(f.bearers["member"], "POST", issue, body, 403)
+		call(f.bearers["orggateway"], "POST", issue, body, 403)
+		call(admin, "POST", issue, `{"name":"unpinned"}`, 400)
+		call(admin, "POST", "/api/me/tokens", `{"name":"ignored","team_id":"tx","gateway_provision":true}`, 400)
+		ordinary := policyResult[patCreatedView](f.T, call(admin, "POST", "/api/me/tokens", body, 201))
+		if ordinary.PAT.GatewayProvision {
+			f.Fatal("ordinary PAT acquired provisioning")
+		}
+		call(ordinary.Token, "POST", issue, body, 403)
+		call(ordinary.Token, "POST", target, "{}", 403)
+		renewed := policyResult[patRegeneratedView](f.T, call(admin, "POST", "/api/me/tokens/"+ordinary.PAT.ID+"/regenerate", "", 201))
+		if renewed.PAT.GatewayProvision {
+			f.Fatal("regeneration added provisioning")
+		}
+		call(renewed.Token, "POST", target, "{}", 403)
+		dedicated := policyResult[patCreatedView](f.T, call(admin, "POST", issue, body, 201))
+		if !dedicated.PAT.GatewayProvision || dedicated.PAT.TeamID != "tx" {
+			f.Fatal("missing provisioning scope in receipt")
+		}
+		var list struct {
+			Tokens []pat.Token `json:"tokens"`
+		}
+		if err := json.Unmarshal(call(admin, "GET", "/api/me/tokens", "", 200).Body.Bytes(), &list); err != nil {
+			f.Fatal(err)
+		}
+		found := false
+		for _, item := range list.Tokens {
+			if item.ID == dedicated.PAT.ID {
+				found = item.GatewayProvision
+			}
+		}
+		if !found {
+			f.Fatal("dedicated credential is not marked in the PAT list")
+		}
+		row, err := f.b.pats.Get(f.Context(), dedicated.PAT.ID)
+		if err != nil || !row.GatewayProvision || row.TokenHash == auth.HashRefreshToken(dedicated.Token) {
+			f.Fatal("dedicated PAT missing scope or readable as an ordinary PAT on rollback")
+		}
+		id, err := f.b.identityFromPAT(f.Context(), dedicated.Token)
+		if err != nil || !id.GatewayProvision || id.TeamPin != "tx" || id.Credential != auth.CredentialPAT {
+			f.Fatalf("dedicated PAT identity: %v", err)
+		}
+		call(dedicated.Token, "GET", "/api/me/tokens", "", 403)
+		call(dedicated.Token, "POST", "/api/teams/tx/gateway/keys", "{}", 403)
+		call(dedicated.Token, "POST", issue, body, 403)
+		call(dedicated.Token, "POST", target, "{}", 400)
+		base := "/api/me/tokens/" + dedicated.PAT.ID
+		call(admin, "POST", base+"/regenerate", "", 409)
+		call(admin, "POST", base+"/disable", "", 200)
+		call(dedicated.Token, "POST", target, "{}", 401)
+		call(admin, "POST", base+"/enable", "", 200)
+		call(dedicated.Token, "POST", target, "{}", 400)
+		call(dedicated.Token, "GET", "/api/me/tokens", "", 403)
+		seedTeamGrant(f.T, f.a, f.ids["teamadmin"], "tx", identity.RoleMember)
+		call(dedicated.Token, "POST", target, "{}", 403)
+	})
+}

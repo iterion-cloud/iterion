@@ -14,13 +14,13 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/cli"
 	gatewayadmin "github.com/iterion-cloud/iterion/pkg/llmgateway/admin"
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/ledger"
+	"github.com/iterion-cloud/iterion/pkg/operatormcp"
 )
 
 // remote gateway — the administration of the LLM gateway (ADR-196): what each
 // budget may still spend, its limits, its pauses and its keys. Its providers and
 // models are in remote_gateway_catalog.go. The instance judges
-// who may do what; issuing a key and naming an administrator take a session, so
-// they are the studio's.
+// who may do what; bot credentials are sealed by the instance.
 
 // gatewayBudgetFlags name one budget.
 type gatewayBudgetFlags struct {
@@ -211,9 +211,9 @@ on the organizations', an organization on its teams', a team on its members' and
 its keys'. The platform alone decides on the providers and the models. Amounts are
 in euros before tax.
 
-Issuing a key, changing its secret and naming an administrator of the gateway take
-a session: a personal access token, the one credential the CLI stores, issues
-nothing that would outlive it. They are the studio's.`,
+Use keys provision to seal a bot credential on the instance without receiving
+its secret. Issuing a visible key, rotating a secret and naming an administrator
+require a Studio session.`,
 	}
 	cmd.AddCommand(newRemoteGatewayShowCmd(), newRemoteGatewayLimitsCmd(), newRemoteGatewayPauseCmd(true), newRemoteGatewayPauseCmd(false),
 		newRemoteGatewayTopUpCmd(), newRemoteGatewayUsageCmd(), newRemoteGatewayReopenCmd(), newRemoteGatewayMemberKeysCmd(), newRemoteGatewayMemberLimitsCmd(), newRemoteGatewayKeysCmd(), newRemoteGatewayRemoveCmd(),
@@ -599,10 +599,11 @@ func printGatewayKeys(p *cli.Printer, keys []gatewayadmin.GatewayKeyView) {
 }
 
 func newRemoteGatewayKeysCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "keys", Short: "The gateway keys of a team; issuing one is the studio's"}
+	cmd := &cobra.Command{Use: "keys", Short: "Manage team gateway keys and provision sealed bot credentials"}
 	var team string
 	cmd.PersistentFlags().StringVar(&team, "team", "", "The team, by ID")
 	_ = cmd.MarkPersistentFlagRequired("team")
+	cmd.AddCommand(newRemoteGatewayProvisionCmd(&team))
 	// one makes a gesture on a key at the revision it has now.
 	one := func(cmd *cobra.Command, c *cli.RemoteClient, p *cli.Printer, id, method, suffix string, body func(gatewayadmin.GatewayKeyView) any) error {
 		keys, err := gatewayKeys(cmd, c, team)
@@ -704,5 +705,41 @@ server that still has it connects again when it restarts.
 		}),
 	}
 	cmd.Flags().BoolVar(&lost, "lost", false, "The gateway's database is gone, and no call can leave through it")
+	return cmd
+}
+
+func newRemoteGatewayProvisionCmd(team *string) *cobra.Command {
+	var req operatormcp.GatewayProvisionRequest
+	cmd := &cobra.Command{
+		Use:   "provision --request-id ID --name NAME --bot BOT --repo REPO --model MODEL",
+		Short: "Seal a gateway key for one bot on the remote instance; return only IDs",
+		Long: `Seal a gateway key for one bot on the instance; return only IDs.
+Have your secret manager inject ITERION_REMOTE_URL and the dedicated provisioning
+token as ITERION_REMOTE_TOKEN for this invocation only. This leaves your normal
+login untouched. Never pass the token as an argument. An ordinary PAT cannot
+provision a key. Retry with the same request ID and identical arguments.`,
+		Args: cobra.NoArgs,
+		RunE: remoteRunE(func(cmd *cobra.Command, _ []string, c *cli.RemoteClient, p *cli.Printer) error {
+			result, err := operatormcp.ProvisionGateway(cmd.Context(), c, *team, req)
+			if err != nil {
+				return err
+			}
+			if p.Format == cli.OutputJSON {
+				p.JSON(result)
+			} else {
+				p.KV("Key ID", result.KeyID)
+				p.KV("Credential ID", result.CredentialID)
+			}
+			return nil
+		}),
+	}
+	cmd.Flags().StringVar(&req.RequestID, "request-id", "", "Unique request ID; reuse it only to retry this same request")
+	cmd.Flags().StringVar(&req.Name, "name", "", "Key name")
+	cmd.Flags().StringVar(&req.Bot, "bot", "", "Catalog bot ID")
+	cmd.Flags().StringVar(&req.Repo, "repo", "", "Canonical lowercase repository path without .git or surrounding slashes (org/news)")
+	cmd.Flags().StringVar(&req.Model, "model", "", "Gateway model name")
+	for _, flag := range []string{"request-id", "name", "bot", "repo", "model"} {
+		_ = cmd.MarkFlagRequired(flag)
+	}
 	return cmd
 }

@@ -241,7 +241,7 @@ func admissionPolicy(method, path string) requestPolicy {
 		p.category = mfa.Members
 	case strings.HasPrefix(path, "/api/orgs/{id}/sso/"):
 		p.category = mfa.SignInConfig
-	case strings.HasPrefix(path, "/api/me/tokens") || strings.HasPrefix(path, "/api/me/agora/"):
+	case path == "/api/me/gateway-provision-tokens" || strings.HasPrefix(path, "/api/me/tokens") || strings.HasPrefix(path, "/api/me/agora/"):
 		p.landing, p.category = mfa.ScopeAccount, mfa.Credentials
 	case strings.HasPrefix(path, "/api/me/sso/") || path == "/api/me/password" || path == "/api/me/email" || path == "/api/me/sessions/revoke-all" ||
 		strings.HasPrefix(path, "/api/me/devices") ||

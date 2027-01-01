@@ -9,6 +9,7 @@ import {
   type TokenRevocation,
   type TokenStatus,
   FeatureUnavailableError,
+  createGatewayProvisionToken,
   createMyToken,
   disableMyToken,
   enableMyToken,
@@ -187,7 +188,7 @@ export default function TokensPanel() {
         <div>
           <h2 className="text-lg font-semibold">Personal access tokens</h2>
           <p className="text-xs text-fg-subtle mt-0.5">
-            Long-lived tokens for the iterion CLI / SDK. Inherits your role at the active team.
+            Standard tokens inherit your team role. Gateway tokens only install bot keys.
           </p>
         </div>
         <div className="flex items-center gap-3">
@@ -262,7 +263,14 @@ export default function TokensPanel() {
               const status = tokenStatus(t);
               return (
                 <Tr key={t.id}>
-                  <Td>{t.name}</Td>
+                  <Td>
+                    <span>{t.name}</span>
+                    {t.gateway_provision && (
+                      <div className="text-xs text-fg-muted">
+                        Gateway · bot keys only. To replace this token, create a new one.
+                      </div>
+                    )}
+                  </Td>
                   <Td className="text-xs text-fg-muted">
                     {t.team_id ? (teamNameByID.get(t.team_id) ?? t.team_id) : "(default)"}
                   </Td>
@@ -283,14 +291,16 @@ export default function TokensPanel() {
                     <div className="flex justify-end gap-1">
                       {(status === "active" || status === "disabled") && (
                         <>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            aria-label={`Regenerate ${t.name}`}
-                            onClick={() => setConfirming({ kind: "regenerate", token: t })}
-                          >
-                            Regenerate
-                          </Button>
+                          {!t.gateway_provision && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              aria-label={`Regenerate ${t.name}`}
+                              onClick={() => setConfirming({ kind: "regenerate", token: t })}
+                            >
+                              Regenerate
+                            </Button>
+                          )}
                           <Button
                             size="sm"
                             variant="ghost"
@@ -357,6 +367,11 @@ export default function TokensPanel() {
             </Button>
           }
         >
+          {issued.pat.gateway_provision && (
+            <p className="mb-3 text-sm">
+              Only installs bot keys in the vault for {teamNameByID.get(issued.pat.team_id ?? "") ?? issued.pat.team_id}.
+            </p>
+          )}
           {issued.revokeError && (
             <InlineBanner tone="danger" layout="inline" className="mb-3">
               {issued.revokeError}
@@ -372,7 +387,9 @@ export default function TokensPanel() {
       <ConfirmDialog
         open={confirming !== null}
         title={`${copy?.title ?? ""} ${confirming?.token.name ?? ""}?`}
-        message={copy?.message ?? ""}
+        message={confirming?.kind === "revoke" && confirming.token.gateway_provision
+          ? "This token stops working immediately. Bot keys already installed in the team vault remain valid."
+          : copy?.message ?? ""}
         confirmLabel={copy?.label ?? "Confirm"}
         confirmVariant="danger"
         busy={acting}
@@ -393,18 +410,22 @@ function CreateTokenDialog({
   onCreated: (r: { pat: PersonalAccessToken; token: string }) => void;
 }) {
   const [name, setName] = useState("");
+  const [gateway, setGateway] = useState(false);
   const [teamID, setTeamID] = useState("");
   const [days, setDays] = useState<number>(90);
   const { busy, error: err, run } = useAsyncAction();
 
+  const canCreate = !!name.trim() && (!gateway || teams.some((t) => t.id && t.id === teamID));
   const submit = () => {
-    if (!name.trim()) return;
+    if (!canCreate) return;
     return run(async () => {
-      const r = await createMyToken({
+      const input = {
         name: name.trim(),
-        team_id: teamID || undefined,
         expires_in_days: days > 0 ? days : undefined,
-      });
+      };
+      const r = gateway
+        ? await createGatewayProvisionToken({ ...input, team_id: teamID })
+        : await createMyToken({ ...input, team_id: teamID || undefined });
       onCreated(r);
     });
   };
@@ -422,7 +443,7 @@ function CreateTokenDialog({
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="primary" loading={busy} disabled={!name.trim()} onClick={() => void submit()}>
+          <Button variant="primary" loading={busy} disabled={!canCreate} onClick={() => void submit()}>
             Create
           </Button>
         </>
@@ -443,10 +464,24 @@ function CreateTokenDialog({
             autoFocus
           />
         </label>
+        <Checkbox
+          label="Only install gateway keys for bots"
+          checked={gateway}
+          onChange={(e) => setGateway(e.target.checked)}
+        />
+        {gateway && (
+          <p className="text-xs text-fg-muted">
+            You must administer the team and the gateway. This token can only install bot keys
+            in the selected team’s vault. It cannot read them.
+            Installed keys remain valid when the token expires or you revoke it.
+          </p>
+        )}
         <label className="block">
-          <div className="text-xs text-fg-muted mb-1">Pin to a team (optional)</div>
-          <Select value={teamID} onChange={(e) => setTeamID(e.target.value)}>
-            <option value="">— default team —</option>
+          <div className="text-xs text-fg-muted mb-1">
+            {gateway ? "Team (required)" : "Pin to a team (optional)"}
+          </div>
+          <Select required={gateway} value={teamID} onChange={(e) => setTeamID(e.target.value)}>
+            <option value="">{gateway ? "— select a team —" : "— default team —"}</option>
             {teams.map((t) => (
               <option key={t.id} value={t.id}>
                 {t.name}

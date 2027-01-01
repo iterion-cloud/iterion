@@ -264,6 +264,7 @@ var gatewayRoutes = map[string]gatewayRoute{
 	"GET /api/gateway/usage":                                 {level: "platform"},
 	"GET /api/orgs/{id}/gateway/usage":                       {level: "org"},
 	"GET /api/teams/{id}/gateway/usage":                      {level: "team"},
+	"POST /api/teams/{id}/gateway/keys/provision":            {level: "provision", body: `{"request_id":"r2","name":"services/nightly/test","bot":"nightly","repo":"org/repo","model":"test"}`, mints: true},
 	"POST /api/teams/{id}/gateway/keys":                      {level: "team", body: `{"request":"r2","name":"n","limits":{"day":5}}`, mints: true},
 	"PATCH /api/teams/{id}/gateway/keys/{key_id}":            {level: "team", body: `{"rev":1,"name":"n"}`},
 	"PUT /api/teams/{id}/gateway/keys/{key_id}/limits":       {level: "team", body: `{"rev":1,"limits":{"day":5}}`},
@@ -278,11 +279,12 @@ var gatewayRoutes = map[string]gatewayRoute{
 // admits it. A 404 is for whoever does not see the organization or the team.
 var gatewayAnswers = map[string]map[string]int{
 	//             super-admin   the gateway's, everywhere
-	"platform": {"root": 200, "platform": 200, "orgadmin": 403, "orggateway": 403, "teamadmin": 403, "member": 403, "viewer": 403, "sibling": 403, "stranger": 403, "outsider": 403},
-	"super":    {"root": 200, "platform": 403, "orgadmin": 403, "orggateway": 403, "teamadmin": 403, "member": 403, "viewer": 403, "sibling": 403, "stranger": 403, "outsider": 403},
-	"org":      {"root": 200, "platform": 200, "orgadmin": 200, "orggateway": 200, "teamadmin": 403, "member": 403, "viewer": 403, "sibling": 403, "stranger": 404, "outsider": 404},
-	"team":     {"root": 200, "platform": 200, "orgadmin": 200, "orggateway": 200, "teamadmin": 200, "member": 403, "viewer": 403, "sibling": 404, "stranger": 404, "outsider": 404},
-	"own":      {"root": 200, "platform": 200, "orgadmin": 200, "orggateway": 200, "teamadmin": 200, "member": 200, "viewer": 403, "sibling": 404, "stranger": 404, "outsider": 404},
+	"platform":  {"root": 200, "platform": 200, "orgadmin": 403, "orggateway": 403, "teamadmin": 403, "member": 403, "viewer": 403, "sibling": 403, "stranger": 403, "outsider": 403},
+	"super":     {"root": 200, "platform": 403, "orgadmin": 403, "orggateway": 403, "teamadmin": 403, "member": 403, "viewer": 403, "sibling": 403, "stranger": 403, "outsider": 403},
+	"org":       {"root": 200, "platform": 200, "orgadmin": 200, "orggateway": 200, "teamadmin": 403, "member": 403, "viewer": 403, "sibling": 403, "stranger": 404, "outsider": 404},
+	"provision": {"root": 200, "platform": 403, "orgadmin": 200, "orggateway": 403, "teamadmin": 200, "member": 403, "viewer": 403, "sibling": 404, "stranger": 404, "outsider": 404},
+	"team":      {"root": 200, "platform": 200, "orgadmin": 200, "orggateway": 200, "teamadmin": 200, "member": 403, "viewer": 403, "sibling": 404, "stranger": 404, "outsider": 404},
+	"own":       {"root": 200, "platform": 200, "orgadmin": 200, "orggateway": 200, "teamadmin": 200, "member": 200, "viewer": 403, "sibling": 404, "stranger": 404, "outsider": 404},
 }
 
 // Every route, from every account, with a session and with a personal token: it is

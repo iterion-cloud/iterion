@@ -420,6 +420,15 @@ func routeSchemas() map[string]routeOp {
 		},
 
 		// Personal access tokens (the CLI mints/lists these).
+		"POST /api/me/gateway-provision-tokens": {
+			request: struct {
+				Name          string `json:"name"`
+				TeamID        string `json:"team_id"`
+				ExpiresInDays int    `json:"expires_in_days,omitempty"`
+			}{}, response: patCreatedView{}, responseStatus: http.StatusCreated,
+			description:   "Mint a dedicated gateway provisioning token from an interactive session. Requires team and gateway administration. Only POST /api/teams/{id}/gateway/keys/provision is allowed, for the named team. Reissue explicitly instead of regenerating.",
+			credentialAct: true, replayReceipt: true,
+		},
 		"POST /api/me/tokens": {
 			request: createPATReq{}, response: patCreatedView{}, responseStatus: http.StatusCreated,
 			credentialAct: true, replayReceipt: true,

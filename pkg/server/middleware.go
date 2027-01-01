@@ -168,6 +168,12 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 			ctx := auth.WithAdmission(r.Context(), actor)
 			r = r.WithContext(context.WithValue(ctx, verifiedAccessTokenKey{}, verifiedAccessToken{bearer: token, id: id}))
 		}
+		// Check the matched operation on both passes, including a memoized
+		// identity. No other route inherits the owner's normal PAT authority.
+		if id.GatewayProvision && s.routePattern(r) != "POST /api/teams/{id}/gateway/keys/provision" {
+			s.httpErrorCode(w, r, http.StatusForbidden, "gateway_provision_only", "this token can only provision gateway credentials for its pinned team")
+			return
+		}
 		// A browser tab shares its cookies with other tabs. Bind an
 		// outstanding write to the identity that prepared it, even if a
 		// different session arrived after its last profile read. Neither

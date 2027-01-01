@@ -105,6 +105,7 @@ PATCH /api/teams/{id}/secrets/{secret_id}
 PATCH /api/teams/{id}/webhooks/{webhook_id}
 POST /api/me/agora/devices
 POST /api/me/api-keys
+POST /api/me/gateway-provision-tokens
 POST /api/me/oauth/{kind}/authorize/complete
 POST /api/me/oauth/{kind}/authorize/start
 POST /api/me/oauth/{kind}/credentials
@@ -140,6 +141,7 @@ POST /api/teams/{id}/forge/oauth-apps/github-manifest
 POST /api/teams/{id}/forge/repo-bots
 POST /api/teams/{id}/forge/repo-bots/{integration_id}/subscriptions/sync
 POST /api/teams/{id}/gateway/keys
+POST /api/teams/{id}/gateway/keys/provision
 POST /api/teams/{id}/gateway/keys/{key_id}/end-overlap
 POST /api/teams/{id}/gateway/keys/{key_id}/rotate
 POST /api/teams/{id}/gateway/members/{user_id}/reopen

@@ -7,6 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"go.mongodb.org/mongo-driver/v2/bson"
+
+	"github.com/iterion-cloud/iterion/pkg/auth"
 	"github.com/iterion-cloud/iterion/pkg/auth/mfa"
 	"github.com/iterion-cloud/iterion/pkg/identity"
 )
@@ -322,5 +325,34 @@ func TestUsable(t *testing.T) {
 				t.Fatalf("Usable = %v, want %v", got, c.want)
 			}
 		})
+	}
+}
+
+func TestGatewayProvisionNamespace(t *testing.T) {
+	// An ordinary random suffix may begin with the provisioning marker.
+	ordinary := provisionPrefix + strings.Repeat("a", 40)
+	if IsGatewayProvisionToken(ordinary) || HashToken(ordinary) != auth.HashRefreshToken(ordinary) {
+		t.Fatal("ordinary PAT changed scope")
+	}
+	key, hash, _, _, err := MintGatewayProvisionToken()
+	if err != nil || !IsGatewayProvisionToken(key) || !VerifyToken(key, hash) || hash == auth.HashRefreshToken(key) {
+		t.Fatal("provisioning PAT lacks its own storage namespace")
+	}
+}
+
+func TestGatewayProvisionBSON(t *testing.T) {
+	for _, dedicated := range []bool{false, true} {
+		raw, err := bson.Marshal(Token{TeamID: "team", GatewayProvision: dedicated})
+		if err != nil {
+			t.Fatal(err)
+		}
+		field, err := bson.Raw(raw).LookupErr("gateway_provision")
+		if dedicated && (err != nil || !field.Boolean()) || !dedicated && err == nil {
+			t.Fatalf("unexpected persisted field for dedicated=%v", dedicated)
+		}
+		var row Token
+		if err := bson.Unmarshal(raw, &row); err != nil || row.GatewayProvision != dedicated || row.TeamID != "team" {
+			t.Fatalf("read back dedicated=%v: %v", dedicated, err)
+		}
 	}
 }

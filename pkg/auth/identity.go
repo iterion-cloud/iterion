@@ -54,6 +54,8 @@ type Identity struct {
 	// from it. CheckDerivation and CheckStanding read the row through it.
 	// Empty for a credential with no row.
 	CredentialID string
+	// GatewayProvision marks a PAT restricted to provisioning for TeamPin.
+	GatewayProvision bool
 	// MintedBy is, for a WS ticket, the kind of the credential that minted
 	// it (whose session, expiry and row the ticket carries): CheckStanding
 	// asks the ticket's standing as that credential's. Empty otherwise.

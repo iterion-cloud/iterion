@@ -86,10 +86,20 @@ commercial edition holding back what is needed, and it stays simple to use.
    organization or team answers 404.
 
    A member issues keys of their own only if their team lets its members, which it
-   does not by default. A key outlives the session that issues it, so issuing one
-   or changing its secret takes a session: a personal access token does neither, as
-   for a webhook's token, and the command line, which stores nothing else, leaves
-   both to the studio.
+   does not by default. A key can outlive the session that issues it. Receiving a
+   new bearer, on creation or rotation, therefore takes a session.
+
+   **An agent may administer bot keys without receiving a bearer.** Only a new,
+   dedicated team token explicitly issued for gateway provisioning can perform
+   this operation without a session. Existing personal access tokens gain no
+   rights. The server checks both team and gateway administration at use time.
+   Team pins, second-factor policy and audit still apply. The server chooses its
+   configured gateway, never a caller's URL, and restricts the credential to one
+   catalog bot and one repository. The key permits one model. Only the two record
+   IDs leave the server. No local file or per-operation approval is needed.
+   This is a durable spending decision under the team's budgets, not a way to
+   export a key, issue a personal key or grant a gateway-only administrator
+   vault access. Revoking the agent token stops new provisions, not existing bots.
 
    A team may also set the limits that a new member starts with. They are copied when
    the member's budget opens, at their first key, so that one write still judges each

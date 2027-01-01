@@ -22,6 +22,10 @@ vi.mock("@/api/pats", async () => {
   const actual = await vi.importActual<typeof import("@/api/pats")>("@/api/pats");
   return {
     ...actual,
+    createMyToken: vi.fn(async () => ({ pat: live, token: "standard fixture" })),
+    createGatewayProvisionToken: vi.fn(async () => ({
+      pat: { ...live, gateway_provision: true }, token: "gateway fixture",
+    })),
     listMyTokens: vi.fn(async (opts?: { includeRevoked?: boolean }) =>
       opts?.includeRevoked ? [live, off, dead] : [live, off],
     ),
@@ -44,6 +48,8 @@ vi.mock("@/auth/AuthContext", () => ({
 
 import TokensPanel from "@/views/account/TokensPanel";
 import {
+  createMyToken,
+  createGatewayProvisionToken,
   disableMyToken,
   enableMyToken,
   listMyTokens,
@@ -80,6 +86,47 @@ function buttonNames(row: HTMLElement): string[] {
 }
 
 describe("the token lifecycle in the panel", () => {
+  it("requires explicit opt-in and a team to install gateway keys", async () => {
+    renderPanel();
+    fireEvent.click(screen.getByRole("button", { name: "New token" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    fireEvent.change(dialog.getByPlaceholderText("CI bot"), { target: { value: " cli " } });
+    const create = dialog.getByRole("button", { name: "Create" });
+    expect(create.hasAttribute("disabled")).toBe(false);
+    fireEvent.click(dialog.getByLabelText("Only install gateway keys for bots"));
+    expect(dialog.getByText(/remain valid when the token expires/)).toBeTruthy();
+    expect(create.hasAttribute("disabled")).toBe(true);
+    fireEvent.change(dialog.getByRole("combobox"), { target: { value: "ta" } });
+    fireEvent.change(dialog.getByRole("spinbutton"), { target: { value: "7" } });
+    fireEvent.click(create);
+    expect(await screen.findByText("gateway fixture")).toBeTruthy();
+    expect(screen.getByText(/Only installs bot keys in the vault for Egapro/)).toBeTruthy();
+    expect(createGatewayProvisionToken).toHaveBeenCalledWith({ name: "cli", team_id: "ta", expires_in_days: 7 });
+    expect(createMyToken).not.toHaveBeenCalled();
+  });
+
+  it("keeps ordinary token creation as the default", async () => {
+    renderPanel();
+    fireEvent.click(screen.getByRole("button", { name: "New token" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    fireEvent.change(dialog.getByPlaceholderText("CI bot"), { target: { value: "cli" } });
+    fireEvent.click(dialog.getByRole("button", { name: "Create" }));
+    expect(await screen.findByText("standard fixture")).toBeTruthy();
+    expect(createMyToken).toHaveBeenCalledWith({ name: "cli", expires_in_days: 90, team_id: undefined });
+    expect(createGatewayProvisionToken).not.toHaveBeenCalled();
+  });
+
+  it("requires explicit replacement for both live and disabled gateway tokens", async () => {
+    vi.mocked(listMyTokens).mockResolvedValueOnce([live, off].map((t) => ({ ...t, gateway_provision: true })));
+    renderPanel();
+    const row = await rowOf("cli");
+    expect(within(row).getByText(/create a new one/)).toBeTruthy();
+    expect(buttonNames(row)).toEqual(["Disable", "Revoke"]);
+    expect(buttonNames(await rowOf("laptop"))).toEqual(["Enable", "Revoke"]);
+    fireEvent.click(within(row).getByRole("button", { name: "Revoke cli" }));
+    expect(await screen.findByText(/already installed in the team vault remain valid/)).toBeTruthy();
+  });
+
   it("names each row's status and offers the acts it allows", async () => {
     renderPanel();
     const liveRow = await rowOf("cli");

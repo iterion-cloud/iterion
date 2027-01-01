@@ -53,6 +53,19 @@ export function createMyToken(input: CreatePATInput): Promise<CreatePATResponse>
   return guard404("pats", async () => delivered(await apiPost("/api/me/tokens", { body: input })));
 }
 
+// A separate route prevents older servers from issuing an ordinary PAT by
+// ignoring an unfamiliar field. Never deliver an unconfirmed scope to a bot.
+export async function createGatewayProvisionToken(
+  input: CreatePATInput & { team_id: string },
+): Promise<CreatePATResponse> {
+  if (!input.team_id.trim()) throw new Error("Choose a team for this token.");
+  const result = delivered(await apiPost("/api/me/gateway-provision-tokens", { body: input }));
+  if (result.pat?.gateway_provision !== true || result.pat.team_id !== input.team_id) {
+    throw new Error("The server did not confirm the requested gateway scope and team. Revoke the token before trying again.");
+  }
+  return result;
+}
+
 // What a revoke ended: the pending invitations the token had emailed
 // (ADR-174), which live no longer than it, and why the sweep could not take
 // every one out when it could not.

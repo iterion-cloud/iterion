@@ -53,6 +53,12 @@ func (g *gatewayInstance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		g.writes = append(g.writes, r.Method+" "+r.URL.RequestURI()+" "+string(body))
 		switch {
+		case r.URL.Path == "/api/teams/t1/gateway/keys/provision":
+			answer(map[string]string{"key_id": "k0123456789abcdef0123456789abcdef", "credential_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"})
+		case r.URL.Path == "/api/teams/refused/gateway/keys/provision":
+			http.Error(w, "private-server-detail", http.StatusForbidden)
+		case r.URL.Path == "/api/teams/unexpected/gateway/keys/provision":
+			answer(map[string]string{"key_id": "private-server-detail", "credential_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"})
 		case r.URL.Path == "/api/gateway":
 			w.WriteHeader(http.StatusNoContent)
 		case strings.Contains(r.URL.Path, "/keys/") && r.Method != http.MethodPut:
@@ -204,5 +210,34 @@ func TestEuros(t *testing.T) {
 		if got := euros(m); got != want {
 			t.Errorf("%d: %q, want %q", m, got, want)
 		}
+	}
+}
+
+func TestRemoteGatewayProvision(t *testing.T) {
+	args := []string{"keys", "provision", "--request-id", "r1", "--name", "nightly", "--bot", "digest", "--repo", "org/news", "--model", "reader", "--team", "t1"}
+	writes, out, err := runRemoteGateway(t, args...)
+	if err != nil || len(writes) != 1 || writes[0] != `POST /api/teams/t1/gateway/keys/provision {"request_id":"r1","name":"nightly","bot":"digest","repo":"org/news","model":"reader"}` {
+		t.Fatalf("writes=%v err=%v", writes, err)
+	}
+	if !strings.Contains(out, "k0123456789abcdef0123456789abcdef") || !strings.Contains(out, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee") {
+		t.Fatal("missing human IDs")
+	}
+	old := jsonOutput
+	t.Cleanup(func() { jsonOutput = old })
+	jsonOutput = true
+	_, out, err = runRemoteGateway(t, args...)
+	var ids map[string]string
+	if err != nil || json.Unmarshal([]byte(out), &ids) != nil || len(ids) != 2 || ids["key_id"] != "k0123456789abcdef0123456789abcdef" || ids["credential_id"] != "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" {
+		t.Fatal("expected only the two IDs in JSON")
+	}
+	for _, team := range []string{"refused", "unexpected"} {
+		args[len(args)-1] = team
+		_, out, err = runRemoteGateway(t, args...)
+		if err == nil || out != "" || strings.Contains(err.Error(), "private-server-detail") {
+			t.Errorf("unsafe CLI failure for %s", team)
+		}
+	}
+	if writes, _, err := runRemoteGateway(t, args[:len(args)-2]...); err == nil || len(writes) != 0 {
+		t.Fatal("missing team reached the instance")
 	}
 }

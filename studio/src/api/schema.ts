@@ -2524,6 +2524,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/me/gateway-provision-tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/me/gateway-provision-tokens
+         * @description Mint a dedicated gateway provisioning token from an interactive session. Requires team and gateway administration. Only POST /api/teams/{id}/gateway/keys/provision is allowed, for the named team. Reissue explicitly instead of regenerating.
+         */
+        post: operations["postMeGatewayProvisionTokens"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/me/gateway/usage": {
         parameters: {
             query?: never;
@@ -6941,6 +6961,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/teams/{id}/gateway/keys/provision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/teams/{id}/gateway/keys/provision
+         * @description An administrator of both the gateway and the team provisions a bot key directly into the team vault for one repository and model. Requires a dedicated gateway provisioning token or session. Returns IDs only.
+         */
+        post: operations["postTeamsByIdGatewayKeysProvision"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/teams/{id}/gateway/keys/{key_id}": {
         parameters: {
             query?: never;
@@ -10578,6 +10620,17 @@ export interface components {
             orgs: string[];
             rev: number;
         };
+        GatewayProvisionRequest: {
+            bot: string;
+            model: string;
+            name: string;
+            repo: string;
+            request_id: string;
+        };
+        GatewayProvisionResult: {
+            credential_id: string;
+            key_id: string;
+        };
         GatewayRateRequest: {
             rev: number;
             usd: number;
@@ -11914,6 +11967,7 @@ export interface components {
             /** Format: date-time */
             expires_at?: string;
             fingerprint?: string;
+            gateway_provision?: boolean;
             id: string;
             /** Format: date-time */
             last_used_at?: string;
@@ -12974,6 +13028,7 @@ export interface components {
             /** Format: date-time */
             expires_at?: string;
             fingerprint?: string;
+            gateway_provision?: boolean;
             id: string;
             /** Format: date-time */
             last_used_at?: string;
@@ -20235,6 +20290,78 @@ export interface operations {
                 content?: never;
             };
             /** @description llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    postMeGatewayProvisionTokens: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Generate a random 128-bit id before the first attempt. Retry the same act with the same id and body. If omitted the server generates one. */
+                "Idempotency-Key"?: string;
+                /** @description Refuse a write if its authenticated session changed after the caller prepared it (409 session_changed). */
+                "X-Iterion-Expected-Actor"?: string;
+                /** @description Refuse a write if its authenticated session changed after the caller prepared it (409 session_changed). */
+                "X-Iterion-Expected-Lineage"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    expires_in_days?: number;
+                    name: string;
+                    team_id: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Already committed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActReceipt"];
+                };
+            };
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["patCreatedView"];
+                };
+            };
+            /** @description The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route. A write refused for a missing or stale second-factor proof answers step_up_required in the stepUpResponse shape (act_id, category, minimum, scope, proof_kind, required_proof, maximum_age_seconds and, when a challenge is issued, the offered choices); a fallback that issues no challenge omits scope, minimum and proof_kind. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description idempotency_key_mismatch */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description credential_not_durable or password_hashing_busy. Retry with the same id and body. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -28470,6 +28597,74 @@ export interface operations {
                 content?: never;
             };
             /** @description gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed. The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a forge connection's token or the switch-on of its security-read token, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route. A write refused for a missing or stale second-factor proof answers step_up_required in the stepUpResponse shape (act_id, category, minimum, scope, proof_kind, required_proof, maximum_age_seconds and, when a challenge is issued, the offered choices); a fallback that issues no challenge omits scope, minimum and proof_kind. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    postTeamsByIdGatewayKeysProvision: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GatewayProvisionRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayProvisionResult"];
+                };
+            };
+            /** @description gateway_invalid: no retry makes the request right */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed */
             403: {
                 headers: {
                     [name: string]: unknown;

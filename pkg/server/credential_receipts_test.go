@@ -185,6 +185,7 @@ func TestPATAndAccountActSchema(t *testing.T) {
 		receipt                    bool
 	}{
 		{"/api/me/tokens", "post", "201", "patCreatedView", true},
+		{"/api/me/gateway-provision-tokens", "post", "201", "patCreatedView", true},
 		{"/api/me/tokens/{token_id}/enable", "post", "200", "patStateView", true},
 		{"/api/me/tokens/{token_id}/disable", "post", "200", "patStateView", false},
 		{"/api/me/tokens/{token_id}/regenerate", "post", "201", "patRegeneratedView", true},

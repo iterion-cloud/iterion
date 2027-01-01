@@ -814,6 +814,7 @@ describe("MFA policy receipts", () => {
   });
 
   it.each([
+    ["POST", "/me/gateway-provision-tokens"],
     ["PUT", "/admin/mfa/policy"],
     ["PUT", "/orgs/o/mfa/policy"],
     ["PUT", "/teams/t/mfa/policy"],
@@ -827,7 +828,9 @@ describe("MFA policy receipts", () => {
       if (++writes === 1) throw new TypeError("lost");
       return json({ done: true, replayed: true, act_id: req.id });
     });
-    const sending = request(path, { method, body: method === "PUT" ? JSON.stringify({ revision: 7 }) : undefined });
+    const body = method === "POST" ? JSON.stringify({ name: "bot", team_id: "one" }) :
+      method === "PUT" ? JSON.stringify({ revision: 7 }) : undefined;
+    const sending = request(path, { method, body });
     const notice = await answerRetry();
     await expect(sending).resolves.toMatchObject({ done: true, replayed: true });
     expect(calls.map((r) => r.path)).toEqual(["/api" + path, "/api/server/info", "/api/auth/me", "/api" + path]);

@@ -182,6 +182,7 @@ func TestTheChokepointTableMatchesTheRegistrations(t *testing.T) {
 	gatedBeneathTheRegistration := map[string]string{
 		"POST /api/auth/me/team/{team_id}":          "MintAccessToken",
 		"POST /api/auth/me/org/{org_id}":            "MintAccessToken",
+		"POST /api/me/gateway-provision-tokens":     "MintPAT",
 		"POST /api/me/tokens":                       "MintPAT",
 		"POST /api/ws/ticket":                       "MintWSTicket",
 		"GET /api/me/sso/{provider}/link/start":     "MintSSOLink",

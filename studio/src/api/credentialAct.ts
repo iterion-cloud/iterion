@@ -147,7 +147,7 @@ function policyWrite(key: string) {
 // by an act transaction are eligible after loss. In particular no login,
 // enrollment start, provider redirect, plugin lifecycle or external dispatch.
 function hasReceipt(key: string, url: string): boolean {
-  return changesRoot(key) || policyWrite(key) ||
+  return changesRoot(key) || policyWrite(key) || key === "POST /me/gateway-provision-tokens" ||
     /^POST \/auth\/(?:mfa\/verify|password\/(?:change|reset\/confirm)|email\/confirm|invitations\/accept)$/.test(key) ||
     /^POST \/me\/(?:mfa\/recovery|sessions\/revoke-all|tokens(?:\/[^/]+\/(?:regenerate|enable|disable))?)$/.test(key) ||
     /^DELETE \/me\/(?:sso\/links\/[^/]+\/[^/]+|tokens\/[^/]+)$/.test(key) ||
@@ -248,6 +248,7 @@ function classify(key: string, id: string, r: Response, body: Envelope | undefin
   }
   if (body.done !== true && body.replayed !== true) return;
   if (changesRoot(key) || policyWrite(key) || key === "POST /me/mfa/recovery" ||
+      key === "POST /me/gateway-provision-tokens" ||
       /^POST \/auth\/(?:mfa\/verify|password\/(?:change|reset\/confirm))$/.test(key) ||
       /^POST \/admin\/users\/[^/]+\/(?:reset-password|sessions\/revoke-all)$/.test(key) ||
       /^POST \/me\/tokens(?:\/[^/]+\/(?:regenerate|enable))?$/.test(key)) return;
