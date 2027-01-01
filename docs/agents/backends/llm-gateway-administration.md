@@ -158,7 +158,11 @@ decisions 2, 4 and 11; the service and its ledger are in [llm-gateway.md](llm-ga
 - **An empty list of models allows them all.** `readLimits` refuses a choice of none.
 - **What costs money or stops runs asks first**, with the amount or the effect: a
   certification, a model or a provider that is turned off, a suspension that is
-  lifted, a key that is revoked. A pause does not: one click undoes it.
+  lifted, a key that is revoked, a previous secret that is stopped before its time. A
+  pause does not: one click undoes it.
+- **A search and an order are over the whole list.** `useEveryPage` reads it to its end,
+  and `FindList` draws fifty rows at once. A row with a form open on it stays: a key that
+  ends meanwhile is still shown.
 - **A page exists where `llm_gateway_enabled` says so**, and the address it shows is
   `ITERION_LLM_GATEWAY_ADMIN_PUBLIC_URL`.
 

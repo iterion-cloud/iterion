@@ -11,6 +11,12 @@ async function login(page: Page, server: Server, who: "member" | "manager" = "me
   await page.locator("#password").waitFor({ state: "hidden" });
 }
 
+// One of the actions that wait in the menu of a row.
+async function pick(page: Page, who: string, action: string) {
+  await button(page, `More actions on ${who}`).click();
+  await page.getByRole("menuitem", { name: action, exact: true }).click();
+}
+
 // The secret on the screen, once its dialog is open.
 async function shown(page: Page) {
   const dialog = page.getByRole("dialog");
@@ -40,7 +46,7 @@ test("an administrator of a team issues a key, stops it, and ends it", async ({ 
   const team = await server.command("gateway");
   await login(page, server);
   await page.goto(`${server.origin}/studio/teams/${team}?tab=gateway`);
-  await page.getByText("€87.50 left.", { exact: true }).waitFor();
+  await page.getByText("€87.50", { exact: true }).waitFor();
   await page.getByRole("tab", { name: "Other tools" }).click();
   await page.getByText("https://llm.example.org/v1", { exact: true }).waitFor();
   await page.getByRole("tab", { name: "opencode" }).click();
@@ -60,14 +66,14 @@ test("an administrator of a team issues a key, stops it, and ends it", async ({ 
   await gone(page, first);
 
   const row = page.getByRole("listitem").filter({ hasText: "documentation" });
-  await row.getByText("€12.50 left.", { exact: true }).waitFor();
+  await row.getByText("€12.50 left", { exact: true }).waitFor();
   await row.getByText(`…${first.slice(-4)}`, { exact: true }).waitFor();
   await button(page, "Pause documentation").click();
   await row.getByText("Paused", { exact: true }).waitFor();
   await button(page, "Resume documentation").click();
   await expect(row.getByText("Paused", { exact: true })).toHaveCount(0);
 
-  await button(page, "Rotate documentation").click();
+  await pick(page, "documentation", "Rotate the secret…");
   await button(page, "Get a new secret").click();
   const second = await shown(page);
   expect(second).not.toBe(first);
@@ -75,15 +81,16 @@ test("an administrator of a team issues a key, stops it, and ends it", async ({ 
   await gone(page, second);
   await row.getByText("Its previous secret still works until", { exact: false }).waitFor();
   await button(page, "Stop the previous secret of documentation now").click();
+  await page.getByRole("dialog").getByRole("button", { name: "Stop it", exact: true }).click();
   await expect(row.getByText("Its previous secret still works until", { exact: false })).toHaveCount(0);
 
-  await button(page, "Revoke documentation").click();
+  await pick(page, "documentation", "Revoke…");
   await page.getByRole("dialog").getByRole("button", { name: "Revoke", exact: true }).click();
   await row.getByText("Revoked", { exact: true }).waitFor();
   await page.reload();
-  await page.getByRole("checkbox", { name: "Show the revoked and expired ones" }).waitFor();
+  await page.getByRole("checkbox", { name: "Show the revoked and expired ones (1)" }).waitFor();
   await expect(row).toHaveCount(0);
-  await page.getByRole("checkbox", { name: "Show the revoked and expired ones" }).check();
+  await page.getByRole("checkbox", { name: "Show the revoked and expired ones (1)" }).check();
   await row.getByText("Revoked", { exact: true }).waitFor();
 });
 
@@ -128,11 +135,11 @@ test("a super-admin bounds the gateway, and what stops an organization is said t
   await server.command("gateway");
   await login(page, server, "manager");
   await page.goto(server.origin + "/studio/admin/gateway");
-  await page.getByText("€87.50 left.", { exact: true }).first().waitFor();
+  await page.getByText("€87.50", { exact: true }).first().waitFor();
   await button(page, "Limits of the whole gateway").click();
   await page.getByLabel("Daily (€)").fill("20");
   await button(page, "Save limits").click();
-  await page.getByText("€7.50 left.", { exact: true }).waitFor();
+  await page.getByText("€7.50", { exact: true }).waitFor();
 
   await page.getByRole("tab", { name: "Models and providers" }).click();
   await page.getByText("mistral/deep:v4", { exact: true }).waitFor();

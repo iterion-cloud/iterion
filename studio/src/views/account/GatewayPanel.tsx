@@ -16,6 +16,7 @@ import { limitsText } from "@/components/Gateway/limits";
 import { ReadFailure } from "@/components/Gateway/ReadFailure";
 import { SecretDialog } from "@/components/Gateway/SecretDialog";
 import { Usage } from "@/components/Gateway/Usage";
+import { useEveryPage } from "@/components/Gateway/useEveryPage";
 import { useGatewayWrite } from "@/components/Gateway/useGatewayWrite";
 import { useAuth } from "@/auth/AuthContext";
 import { useConfirm } from "@/hooks/useConfirm";
@@ -56,6 +57,12 @@ function TeamCard({ t, baseURL }: { t: GatewayMyTeam; baseURL?: string }) {
   const [used, setUsed] = useState(false);
   const list = useGatewayWrite();
   const { confirm, dialog } = useConfirm();
+  // The page has the first keys of each team already.
+  const keys = useEveryPage(["keys", "mine", t.team_id], async (after) => {
+    const page = await getMyGateway({ team_id: t.team_id, after: after ?? "" });
+    const team = page.teams.find((x) => x.team_id === t.team_id);
+    return { keys: team?.keys ?? [], next: team?.next };
+  }, { first: { keys: t.keys, next: t.next }, enabled: !!t.next });
   const closed = t.budget.state === "closed";
   const name = t.name || t.team_id;
   return (
@@ -103,17 +110,17 @@ function TeamCard({ t, baseURL }: { t: GatewayMyTeam; baseURL?: string }) {
         {list.failure && (
           <InlineBanner tone="danger" layout="inline" dismissable onDismiss={list.clear}>{list.failure.text}</InlineBanner>
         )}
-        <KeyPages
-          name={`mine-${t.team_id}`}
-          first={t}
-          read={async (after) => {
-            const page = await getMyGateway({ team_id: t.team_id, after: after ?? "" });
-            const team = page.teams.find((x) => x.team_id === t.team_id);
-            return { keys: team?.keys ?? [], next: team?.next };
-          }}
-          empty="You have no key in this team."
-        >
-          {(keys) => <KeyList keys={keys} team={t.team_id} list={list} confirm={confirm} onIssued={setIssued} />}
+        <KeyPages query={keys} known={t.next ? undefined : t.keys}>
+          {(read, more) => (
+            <KeyList
+              keys={read}
+              empty={more ? undefined : "You have no key in this team."}
+              team={t.team_id}
+              list={list}
+              confirm={confirm}
+              onIssued={setIssued}
+            />
+          )}
         </KeyPages>
       </section>
       <section className="space-y-2">

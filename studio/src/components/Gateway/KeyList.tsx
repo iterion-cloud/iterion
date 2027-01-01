@@ -26,6 +26,8 @@ import { BudgetBadge, BudgetLine } from "./BudgetState";
 import { Changed } from "./Changed";
 import { expiresAt, type Expiry } from "./expiry";
 import { ExpiryField } from "./ExpiryField";
+import { byBudget, byName, type Order } from "./find";
+import { FindList } from "./FindList";
 import { MOST } from "./keyName";
 import { useGatewayWrite, type GatewayWrite } from "./useGatewayWrite";
 
@@ -38,39 +40,69 @@ interface Shared {
   onIssued: (issued: GatewayIssued) => void;
 }
 
-/** KeyList shows keys, the newest first, and what can be done with each. */
-export function KeyList({ keys, ...shared }: Shared & { keys: GatewayKey[] }) {
-  const newest = [...keys].sort((a, b) => b.created_at.localeCompare(a.created_at) || a.id.localeCompare(b.id));
+const ORDERS: Array<Order<GatewayKey>> = [
+  { label: "Newest", compare: (a, b) => b.created_at.localeCompare(a.created_at) },
+  ...byBudget<GatewayKey>(),
+  byName(keyName),
+];
+
+/**
+ * KeyList shows keys, the newest first, and what can be done with each. The ended ones wait
+ * aside: a team that rotates its keys often has more of them than of the others.
+ */
+export function KeyList({ keys, empty, ...shared }: Shared & { keys: GatewayKey[]; empty?: ReactNode }) {
+  const times = new Map<string, number>();
+  for (const k of keys) times.set(keyName(k), (times.get(keyName(k)) ?? 0) + 1);
+  // What a button or a form is about: two keys may have one name.
+  const who = (k: GatewayKey) => ((times.get(keyName(k)) ?? 0) > 1 ? `${keyName(k)} (…${k.last4})` : keyName(k));
   return (
-    <ul className="divide-y divide-border-subtle">
-      {newest.map((k) => <KeyRow key={k.id} k={k} {...shared} />)}
-    </ul>
+    <FindList
+      what="keys"
+      rows={keys}
+      id={(k) => k.id}
+      texts={(k) => [k.name, k.last4, shared.admin?.ownerOf(k)]}
+      orders={ORDERS}
+      aside={{ is: ended, label: "Show the revoked and expired ones" }}
+      empty={empty}
+    >
+      {(k) => <KeyRow k={k} who={who(k)} {...shared} />}
+    </FindList>
   );
 }
 
-function KeyRow({ k, team, admin, list, confirm, onIssued }: Shared & { k: GatewayKey }) {
+function KeyRow({ k, who, team, admin, list, confirm, onIssued }: Shared & { k: GatewayKey; who: string }) {
   const [open, setOpen] = useState<"rotate" | "edit" | null>(null);
   const state = KEY_STATE[k.state] ?? { label: k.state, variant: "neutral" as const };
   const name = keyName(k);
 
   const revoke = async () => {
     const sure = await confirm({
-      title: `Revoke ${name}?`,
+      title: `Revoke ${who}?`,
       message: "Every call that uses this key is refused from now on. This cannot be undone.",
       confirmLabel: "Revoke",
       confirmVariant: "danger",
     });
     if (sure) await list.run(() => revokeGatewayKey(team, k.id));
   };
+  const endOverlap = async () => {
+    const sure = await confirm({
+      title: `Stop the previous secret of ${who}?`,
+      message: "What still uses it is refused from now on. The secret of today goes on.",
+      confirmLabel: "Stop it",
+      confirmVariant: "danger",
+    });
+    if (sure) await list.run(() => endKeyOverlap(team, k.id, k.rev));
+  };
 
   return (
-    <li className="flex flex-wrap items-start gap-x-6 gap-y-3 py-3">
+    <>
       <div className="min-w-0 basis-56 grow space-y-1">
         <div className="flex flex-wrap items-center gap-2">
           <span className="min-w-0 text-sm font-medium [overflow-wrap:anywhere]">{name}</span>
           <span className="font-mono text-xs text-fg-muted">…{k.last4}</span>
-          <Badge variant={state.variant}>{state.label}</Badge>
-          {!ended(k) && <BudgetBadge budget={k.budget} />}
+          {k.state === "active" && (k.budget.state === "paused" || k.budget.state === "closed")
+            ? <BudgetBadge budget={k.budget} />
+            : <Badge variant={state.variant}>{state.label}</Badge>}
         </div>
         <Facts>
           {admin && admin.ownerOf(k)}
@@ -86,8 +118,8 @@ function KeyRow({ k, team, admin, list, confirm, onIssued }: Shared & { k: Gatew
               type="button"
               className="underline underline-offset-2 hover:text-fg-default disabled:opacity-60"
               disabled={list.busy}
-              aria-label={`Stop the previous secret of ${name} now`}
-              onClick={() => void list.run(() => endKeyOverlap(team, k.id, k.rev))}
+              aria-label={`Stop the previous secret of ${who} now`}
+              onClick={() => void endOverlap()}
             >
               Stop it now
             </button>
@@ -95,17 +127,28 @@ function KeyRow({ k, team, admin, list, confirm, onIssued }: Shared & { k: Gatew
         )}
       </div>
       {!ended(k) && <div className="min-w-0 basis-52 grow"><BudgetLine budget={k.budget} /></div>}
-      <div className="flex flex-wrap gap-1">
+      <div className="flex flex-wrap gap-1 sm:w-52 sm:justify-end">
         {admin && (
-          <BudgetActions who={name} budget={k.budget} writes={keyBudget(team, k.id)} offered={admin.offered} list={list} over={over(k)} />
+          <BudgetActions
+            who={who}
+            budget={k.budget}
+            writes={keyBudget(team, k.id)}
+            offered={admin.offered}
+            list={list}
+            over={over(k)}
+            more={[
+              ...(k.state !== "disabled" ? [{ label: "Rotate the secret…", onSelect: () => setOpen("rotate") }] : []),
+              { label: "Edit the name or the end…", onSelect: () => setOpen("edit") },
+              { label: "Revoke…", onSelect: () => void revoke(), disabled: list.busy, apart: true },
+            ]}
+          />
         )}
-        {!ended(k) && (
+        {!admin && !ended(k) && (
           <>
             {k.state !== "disabled" && (
-              <Button size="sm" aria-label={`Rotate ${name}`} onClick={() => setOpen("rotate")}>Rotate</Button>
+              <Button size="sm" aria-label={`Rotate ${who}`} onClick={() => setOpen("rotate")}>Rotate</Button>
             )}
-            {admin && <Button size="sm" aria-label={`Edit ${name}`} onClick={() => setOpen("edit")}>Edit</Button>}
-            <Button size="sm" variant="ghost" aria-label={`Revoke ${name}`} disabled={list.busy} onClick={() => void revoke()}>
+            <Button size="sm" variant="ghost" aria-label={`Revoke ${who}`} disabled={list.busy} onClick={() => void revoke()}>
               Revoke
             </Button>
           </>
@@ -114,13 +157,14 @@ function KeyRow({ k, team, admin, list, confirm, onIssued }: Shared & { k: Gatew
       {open === "rotate" && (
         <RotateDialog
           k={k}
+          who={who}
           team={team}
           onClose={() => setOpen(null)}
           onIssued={(issued) => { setOpen(null); onIssued(issued); }}
         />
       )}
-      {open === "edit" && <EditKeyDrawer k={k} team={team} onClose={() => setOpen(null)} />}
-    </li>
+      {open === "edit" && <EditKeyDrawer k={k} who={who} team={team} onClose={() => setOpen(null)} />}
+    </>
   );
 }
 
@@ -137,11 +181,13 @@ const OVERLAPS = [
 
 function RotateDialog({
   k,
+  who,
   team,
   onClose,
   onIssued,
 }: {
   k: GatewayKey;
+  who: string;
   team: string;
   onClose: () => void;
   onIssued: (issued: GatewayIssued) => void;
@@ -161,7 +207,7 @@ function RotateDialog({
     <Dialog
       open
       onOpenChange={(v) => { if (!v) onClose(); }}
-      title={`Rotate ${keyName(k)}`}
+      title={`Rotate ${who}`}
       description="The key gets a new secret, shown once. Its budget and its history stay."
       footer={
         <>
@@ -187,7 +233,7 @@ function RotateDialog({
   );
 }
 
-function EditKeyDrawer({ k, team, onClose }: { k: GatewayKey; team: string; onClose: () => void }) {
+function EditKeyDrawer({ k, who, team, onClose }: { k: GatewayKey; who: string; team: string; onClose: () => void }) {
   const [opened, setOpened] = useState(k);
   const [name, setName] = useState(k.name ?? "");
   // Null keeps the instant there is, which may be in the middle of a day.
@@ -209,7 +255,7 @@ function EditKeyDrawer({ k, team, onClose }: { k: GatewayKey; team: string; onCl
     <Drawer
       open
       onOpenChange={(v) => { if (!v) onClose(); }}
-      title={`Edit ${keyName(opened)}`}
+      title={`Edit ${who}`}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>Cancel</Button>

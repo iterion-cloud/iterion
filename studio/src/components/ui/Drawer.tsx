@@ -2,6 +2,7 @@ import * as RD from "@radix-ui/react-dialog";
 import { Cross2Icon } from "@radix-ui/react-icons";
 import type { ReactNode } from "react";
 import { useHiddenSubtree } from "./hiddenSubtree";
+import { useFocusBack } from "./useFocusBack";
 
 // Right-side sheet built on Radix Dialog — focus trap, Escape,
 // click-outside and aria wiring come from Radix. For centered
@@ -28,11 +29,13 @@ export function Drawer({
   widthClass = "max-w-xl",
 }: DrawerProps) {
   const hidden = useHiddenSubtree();
+  const onCloseAutoFocus = useFocusBack(open && !hidden);
   return (
     <RD.Root open={open && !hidden} onOpenChange={onOpenChange}>
       <RD.Portal>
         <RD.Overlay className="fixed inset-0 z-[var(--z-overlay)] bg-scrim-modal animate-fade-in-opacity" />
         <RD.Content
+          onCloseAutoFocus={onCloseAutoFocus}
           className={`fixed inset-y-0 right-0 z-[var(--z-modal)] flex w-full ${widthClass} flex-col border-l border-border-default bg-surface-1 text-fg-default shadow-[var(--shadow-lg)] animate-slide-in-right`}
           // Same opt-out as ui/Dialog: no description → no sr-only stub
           // duplicating the title; silence Radix's warning explicitly.

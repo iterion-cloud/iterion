@@ -63,7 +63,7 @@ export default function GatewayConsole() {
           {suspended.join(", ")} {suspended.length === 1 ? "is" : "are"} suspended, whatever the budgets have left: a call used more than was held for it.
         </InlineBanner>
       )}
-      {view === "budgets" && <PlatformBudgets offered={(catalog?.models ?? []).map((m) => m.name)} />}
+      {view === "budgets" && <PlatformBudgets catalog={catalog} onModels={() => setView("models")} />}
       {view === "usage" && <Card><Usage scope={{ level: "platform" }} /></Card>}
       {view === "models" && (
         <>

@@ -26,6 +26,8 @@ export interface DropdownMenuProps {
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   contentClassName?: string;
+  /** Once the menu is closed, before the focus goes back to its trigger. */
+  onCloseAutoFocus?: (event: Event) => void;
 }
 
 export function DropdownMenu({
@@ -36,6 +38,7 @@ export function DropdownMenu({
   open,
   onOpenChange,
   contentClassName = "",
+  onCloseAutoFocus,
 }: DropdownMenuProps) {
   const hidden = useHiddenSubtree();
   return (
@@ -47,6 +50,7 @@ export function DropdownMenu({
           side={side}
           align={align}
           sideOffset={6}
+          onCloseAutoFocus={onCloseAutoFocus}
           className={`${CONTENT_CLASS} ${contentClassName}`.trim()}
         >
           {children}

@@ -38,6 +38,8 @@ let onWrite: (path: string, body: Record<string, unknown>) => unknown;
 let client: QueryClient;
 
 beforeEach(() => {
+  // What places a menu measures it, which jsdom cannot.
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   me.user = { id: "u1", email: "lucas@example.org" };
   team = {
     team_id: "t", org_id: "o", above: { platform: "open", org: "open" }, member_keys: false, budget: budget(3, 100e6, 12.5e6),
@@ -73,7 +75,10 @@ beforeEach(() => {
     throw new Error("unexpected " + path);
   });
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 function show(what = <GatewayTab teamID="t" />) {
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -83,6 +88,12 @@ function show(what = <GatewayTab teamID="t" />) {
 }
 const reread = () => act(() => client.invalidateQueries());
 const press = async (name: string) => fireEvent.click(await screen.findByRole("button", { name }));
+const openMenu = async (name: string) => fireEvent.keyDown(await screen.findByRole("button", { name: `More actions on ${name}` }), { key: "Enter" });
+const pick = async (name: string, item: string) => {
+  await openMenu(name);
+  fireEvent.click(await screen.findByRole("menuitem", { name: item }));
+  await screen.findByRole("dialog");
+};
 const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 
 describe("the limits of a budget", () => {
@@ -125,9 +136,48 @@ describe("the limits of a budget", () => {
     await press("Top up Lucas");
     expect((screen.getByLabelText("Extra for this period, in total (€)") as HTMLInputElement).value).toBe("5");
     type("Extra for this period, in total (€)", "12");
-    expect(screen.getByText(/€30\.00 \+ €12\.00 = €42\.00 until .* It replaces the €5\.00 there is\./)).toBeTruthy();
+    expect(screen.getByText(/€30\.00 \+ €12\.00 = €42\.00 until .* It replaces the €5\.00 there is\. Available then: €42\.00\.$/)).toBeTruthy();
     await press("Set the top-up");
     await waitFor(() => expect(writes[0]?.body).toEqual({ rev: 7, period: "month", window: "m202612", amount: 12e6 }));
+  });
+});
+
+describe("the money of a budget", () => {
+  const amounts = (name: string) => [...(screen.getByRole("heading", { name }).closest("[class*=rounded]") ?? document.body).querySelectorAll("dl > div")].map((d) => d.textContent);
+
+  it("is what was spent, what calls hold, and what is left", async () => {
+    team.budget = { ...budget(3, 100e6, 12.5e6), windows: [{ ...month(100e6, 12.5e6), held: 2e6, available: 85.5e6 }] };
+    show();
+    await screen.findByText("Budget of the team");
+    expect(amounts("Budget of the team")).toEqual(["Spent€12.50", "Reserved€2.00", "Available€85.50"]);
+    expect(screen.getByText(/What they do not use comes back/)).toBeTruthy();
+  });
+
+  it("is still there under a limit of zero", async () => {
+    team.budget = { ...budget(3, 0, 12.5e6), windows: [{ ...month(0, 12.5e6), available: 0 }] };
+    show();
+    await screen.findByText("No spending allowed");
+    expect(amounts("Budget of the team")).toEqual(["Spent€12.50", "Reserved€0.00", "Available€0.00"]);
+  });
+
+  it("is compared by the month in a list, whatever the limit that is the nearest", async () => {
+    const day = { ...month(3e6, 1e6), period: "day", window: "d20261231" };
+    pages[""] = { keys: [key("ci", { budget: { ...budget(1), windows: [day, month(100e6, 40e6)] } })] };
+    show();
+    const row = (await screen.findByText("ci")).closest("li");
+    expect(row && within(row).getByText("€40.00")).toBeTruthy();
+    expect(row && within(row).getByText("€2.00 left")).toBeTruthy();
+  });
+
+  it("says what a top-up leaves of a budget that is over its limit", async () => {
+    const [m] = team.members;
+    if (m) m.budget = { ...budget(7, 10e6), windows: [{ ...month(10e6, 15e6), available: 0 }] };
+    show();
+    await press("Top up Lucas");
+    type("Extra for this period, in total (€)", "3");
+    expect(screen.getByText(/Available then: €0\.00\.$/)).toBeTruthy();
+    type("Extra for this period, in total (€)", "8");
+    expect(screen.getByText(/Available then: €3\.00\.$/)).toBeTruthy();
   });
 });
 
@@ -150,7 +200,7 @@ describe("what somebody else changed meanwhile", () => {
 
   it("is shown before a rotation stops a secret they gave", async () => {
     show();
-    await press("Rotate ci");
+    await pick("ci", "Rotate the secret…");
     pages[""] = { keys: [key("ci", { rev: 2, former_secret_until: aLiveExpiry() })] };
     await reread();
     await screen.findByText("This key changed while you were editing.");
@@ -507,34 +557,183 @@ describe("a secret the browser does not copy", () => {
 });
 
 describe("the list of keys", () => {
-  it("goes page by page, and keeps the ended ones aside", async () => {
+  it("is read to its end, and keeps the ended ones aside", async () => {
     pages = {
       "": { keys: [key("old", { state: "revoked" })], next: "old" },
       old: { keys: [key("late", { created_at: "2026-12-20T00:00:00Z" }), key("early")] },
     };
     show();
-    await press("More keys");
     await screen.findByText("late");
     expect(screen.queryByText("old")).toBeNull();
-    expect(screen.queryByText(/No key yet/)).toBeNull();
+    expect(screen.queryByText(/No key yet|Reading the other keys/)).toBeNull();
     const text = document.body.textContent ?? "";
     expect(text.indexOf("late")).toBeLessThan(text.indexOf("early"));
-    fireEvent.click(screen.getByRole("checkbox", { name: "Show the revoked and expired ones" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Show the revoked and expired ones (1)" }));
     const row = (await screen.findByText("old")).closest("li");
     expect(row && within(row).queryAllByRole("button")).toEqual([]);
   });
 });
 
+describe("a long list", () => {
+  const people = Array.from({ length: 60 }, (_, i) => ({ user_id: `p${i}`, name: `Person ${i}`, budget: budget(1, 100e6, i * 1e6) }));
+  const list = (what: string) => screen.getByLabelText(`Search the ${what}`).closest("section, div[class*=rounded]") ?? document.body;
+  const shown = (what: string) => [...list(what).querySelectorAll("li")].map((li) => li.querySelector("span")?.textContent);
+
+  it("has no field to search a handful of rows", async () => {
+    show();
+    await screen.findByText("Lucas");
+    expect(screen.queryByRole("searchbox")).toBeNull();
+  });
+
+  it("finds a member, puts the dearest first, and draws the rest on demand", async () => {
+    team.members = people;
+    show();
+    await screen.findByText("Person 0");
+    expect(shown("members")).toHaveLength(50);
+    fireEvent.click(screen.getByRole("button", { name: "Show 10 more" }));
+    expect(shown("members")).toHaveLength(60);
+    expect(screen.queryByRole("button", { name: /^Show \d+ more/ })).toBeNull();
+    fireEvent.change(screen.getByLabelText("Order of the members"), { target: { value: "1" } });
+    expect(shown("members").slice(0, 2)).toEqual(["Person 59", "Person 58"]);
+    type("Search the members", "PERSON 42");
+    expect(shown("members")).toEqual(["Person 42"]);
+    expect(screen.getByText("1 of 60 members")).toBeTruthy();
+    type("Search the members", "nobody");
+    expect(shown("members")).toEqual([]);
+    await press("Clear the search");
+    expect(shown("members")).toHaveLength(60);
+  });
+
+  it("shows the keys of a member from their line, and counts those that work", async () => {
+    pages[""] = { keys: [
+      key("laptop", { member: "u1" }), key("phone", { member: "u1" }), key("gone", { member: "u1", state: "revoked" }),
+      key("Lucas's bot", { bot: "reviewer" }), key("theirs", { member: "u2" }), key("a"), key("b"),
+    ] };
+    // Another one has the same name.
+    team.members.push({ user_id: "u2", name: "Lucas", email: "other@example.org", budget: budget(1) });
+    show();
+    await press("Show the 2 keys of Lucas");
+    const region = screen.getByRole("region", { name: "Keys" });
+    const names = () => [...region.querySelectorAll("li")].map((li) => li.querySelector("span")?.textContent).sort();
+    expect(names()).toEqual(["laptop", "phone"]);
+    expect(document.activeElement).toBe(region);
+    await press("Show every key");
+    expect(names()).toHaveLength(6);
+    type("Search the keys", "bot REVIEWER");
+    expect(names()).toEqual(["Lucas's bot"]);
+  });
+
+  it.each([
+    ["other keys came before it", () => key("k0", { rev: 2 })],
+    ["it ended", () => key("k0", { rev: 2, state: "revoked" })],
+  ])("keeps a row with a form open on it, once %s", async (_, now) => {
+    const day = (n: number) => ({ created_at: `2026-11-${String(1 + (n % 28)).padStart(2, "0")}T00:00:${String(n % 60).padStart(2, "0")}Z` });
+    const others = Array.from({ length: 49 }, (_x, i) => key(`k${i + 1}`, day(i + 1)));
+    pages[""] = { keys: [...others, key("k0", { created_at: "2026-10-01T00:00:00Z" })] };
+    show();
+    await press("Limits of k0");
+    type("Monthly (€)", "7");
+    pages[""] = { keys: [key("k-new"), key("k-newer"), ...others, { ...now(), created_at: "2026-10-01T00:00:00Z" }] };
+    await reread();
+    await screen.findByText("k-newer");
+    expect((screen.getByLabelText("Monthly (€)") as HTMLInputElement).value).toBe("7");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByText("k0")).toBeTruthy();
+    // It goes back to its place once somebody looks for something else.
+    type("Search the keys", "k");
+    expect(screen.queryByText("k0")).toBeNull();
+  });
+
+  it("goes on after a page that failed, once asked", async () => {
+    pages = { "": { keys: [key("first")], next: "first" } };
+    show();
+    await screen.findByText(/The keys could not be read/);
+    expect(screen.getByText("first")).toBeTruthy();
+    expect(screen.queryByText(/Reading the other keys/)).toBeNull();
+    // It is not asked again and again meanwhile.
+    const asked = () => vi.mocked(apiRequest).mock.calls.filter(([path]) => path.endsWith("after=first")).length;
+    const before = asked();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect([before, asked()]).toEqual([1, 1]);
+    pages.first = { keys: [key("last")] };
+    await press("Try again");
+    await screen.findByText("last");
+    expect(screen.queryByText(/could not be read/)).toBeNull();
+  });
+});
+
+describe("the previous secret of a key", () => {
+  it("stops before its time only once that was confirmed", async () => {
+    pages[""] = { keys: [key("ci", { former_secret_until: aLiveExpiry() })] };
+    show();
+    const answer = async (name: string) => fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name }));
+    await press("Stop the previous secret of ci now");
+    await answer("Cancel");
+    expect(writes).toEqual([]);
+    await press("Stop the previous secret of ci now");
+    await answer("Stop it");
+    await waitFor(() => expect(writes[0]?.path).toBe("/api/teams/t/gateway/keys/ci/end-overlap"));
+  });
+});
+
+describe("a form that the menu opened", () => {
+  it("does not open again when the menu is only closed", async () => {
+    show();
+    await screen.findByRole("button", { name: "Limits of ci" });
+    expect(screen.queryByRole("button", { name: "Top up ci" })).toBeNull();
+    await pick("ci", "Edit the name or the end…");
+    await press("Cancel");
+    await openMenu("ci");
+    fireEvent.keyDown(await screen.findByRole("menu"), { key: "Escape" });
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "More actions on ci" })));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it.each(["Edit the name or the end…", "Revoke…"])("gives the focus back to the button of the menu: %s", async (item) => {
+    show();
+    await pick("ci", item);
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "More actions on ci" })));
+  });
+});
+
+describe("two keys of one name", () => {
+  it("are told apart in the buttons and in the forms", async () => {
+    pages[""] = { keys: [key("k1", { name: "ci", last4: "aaaa" }), key("k2", { name: "ci", last4: "bbbb" }), key("docs")] };
+    show();
+    await pick("ci (…bbbb)", "Revoke…");
+    await screen.findByText("Revoke ci (…bbbb)?");
+    fireEvent.click(screen.getByRole("button", { name: "Revoke" }));
+    await waitFor(() => expect(writes[0]?.path).toBe("/api/teams/t/gateway/keys/k2"));
+    expect(screen.getByRole("button", { name: "Limits of docs" })).toBeTruthy();
+  });
+});
+
+describe("the state of a key", () => {
+  it.each([
+    [{}, ["Active"]],
+    [{ budget: { ...budget(1), state: "paused" } }, ["Paused"]],
+    [{ state: "disabled", budget: { ...budget(1), state: "paused" } }, ["Disabled"]],
+  ])("is one word: %o", async (over, said) => {
+    pages[""] = { keys: [key("ci", over)] };
+    show();
+    const row = (await screen.findByText("ci")).closest("li");
+    expect(["Active", "Paused", "Disabled"].filter((s) => row && within(row).queryByText(s))).toEqual(said);
+  });
+});
+
 describe("a key that ends under somebody's eyes", () => {
   it.each([
-    ["Edit ci", "Save"],
-    ["Rotate ci", "Get a new secret"],
+    ["Edit the name or the end…", "Save"],
+    ["Rotate the secret…", "Get a new secret"],
     ["Limits of ci", "Save limits"],
-    ["Top up ci", "Set the top-up"],
+    ["Top up…", "Set the top-up"],
   ])("keeps the form of %s, which says why it was refused", async (open, submit) => {
     show();
-    await press(open);
-    if (open === "Top up ci") type("Extra for this period, in total (€)", "5");
+    await (open.endsWith("…") ? pick("ci", open) : press(open));
+    if (open === "Top up…") type("Extra for this period, in total (€)", "5");
     onWrite = () => {
       pages[""] = { keys: [key("ci", { rev: 2, state: "revoked" })] };
       throw new ApiError(409, "API error 409", "gateway_key_revoked");
@@ -552,11 +751,11 @@ describe("a key that ends under somebody's eyes", () => {
 });
 
 describe("a key of a page further", () => {
-  it("stays on the screen when it ends as another page brings it", async () => {
+  it("stays on the screen when it ends as another page brings it, for who is in its row", async () => {
     pages = { "": { keys: [key("first"), key("moved")], next: "moved" }, moved: { keys: [key("last")] } };
     show();
-    await press("More keys");
     await screen.findByText("last");
+    act(() => screen.getByRole("button", { name: "Pause moved" }).focus());
     pages = {
       "": { keys: [key("new"), key("first")], next: "first" },
       first: { keys: [key("moved", { rev: 2, state: "revoked" }), key("never-seen", { state: "revoked" }), key("last")] },
@@ -574,13 +773,13 @@ describe("a disabled key", () => {
     pages[""] = { keys: [key("ci", { state: "disabled" })] };
     show();
     await screen.findByText("Its team changed organization. Create another key.");
-    expect(screen.queryByRole("button", { name: "Rotate ci" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Revoke ci" })).toBeTruthy();
+    await openMenu("ci");
+    expect((await screen.findAllByRole("menuitem")).map((i) => i.textContent)).toEqual(["Top up…", "Edit the name or the end…", "Revoke…"]);
   });
 
   it("gets none from a rotation that was open already", async () => {
     show();
-    await press("Rotate ci");
+    await pick("ci", "Rotate the secret…");
     pages[""] = { keys: [key("ci", { rev: 2, state: "disabled" })] };
     await reread();
     await within(await screen.findByRole("dialog")).findByText("Its team changed organization. Create another key.");
@@ -625,6 +824,28 @@ describe("a team without access", () => {
 });
 
 describe("the page of a member", () => {
+  it("shows the first keys at once, and the others as they come", async () => {
+    let release = () => {};
+    const others = new Promise<void>((resolve) => { release = resolve; });
+    const real = vi.mocked(apiRequest).getMockImplementation();
+    vi.mocked(apiRequest).mockImplementation(async (path: string, init?: RequestInit) => {
+      const after = new URL(path, "http://x").searchParams.get("after");
+      if (path.startsWith("/api/me/gateway") && after !== null) await others;
+      const answer = await real?.(path, init);
+      if (!path.startsWith("/api/me/gateway")) return answer;
+      const [mine] = (answer as { teams: object[] }).teams;
+      return { teams: [after === "ci" ? { ...mine, keys: [key("second")] } : { ...mine, next: "ci" }] };
+    });
+    show(<GatewayPanel />);
+    await screen.findByText("ci");
+    expect(screen.getByText("Reading the other keys…")).toBeTruthy();
+    expect(screen.queryByText("second")).toBeNull();
+    release();
+    await screen.findByText("second");
+    expect(screen.getByText("ci")).toBeTruthy();
+    expect(screen.queryByText("Reading the other keys…")).toBeNull();
+  });
+
   it.each([
     [["removed"], "An administrator of the team opens it again."],
     [["account"], "It opens again by itself once your account, the team and the organization are active."],

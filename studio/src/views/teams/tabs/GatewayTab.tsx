@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import { Button } from "@/components/ui/Button";
@@ -11,16 +11,19 @@ import { Tabs } from "@/components/ui/Tabs";
 import PanelLoading from "@/components/shared/PanelLoading";
 import { AboveBanner, BudgetBadge, BudgetLine, BudgetWindows } from "@/components/Gateway/BudgetState";
 import { BudgetActions } from "@/components/Gateway/BudgetActions";
-import { hasStop, personName, stopText } from "@/components/Gateway/budget";
+import { ended, hasStop, personName, stopText } from "@/components/Gateway/budget";
 import { Connect } from "@/components/Gateway/Connect";
 import { CreateKeyDrawer } from "@/components/Gateway/CreateKeyDrawer";
 import { DefaultQuota } from "@/components/Gateway/DefaultQuota";
+import { byBudget, byName, type Order } from "@/components/Gateway/find";
+import { FindList } from "@/components/Gateway/FindList";
 import { KeyList } from "@/components/Gateway/KeyList";
 import { KeyPages } from "@/components/Gateway/KeyPages";
 import { limitsText } from "@/components/Gateway/limits";
 import { ReadFailure } from "@/components/Gateway/ReadFailure";
 import { SecretDialog } from "@/components/Gateway/SecretDialog";
 import { Usage } from "@/components/Gateway/Usage";
+import { useEveryPage } from "@/components/Gateway/useEveryPage";
 import { useGatewayWrite, type GatewayWrite } from "@/components/Gateway/useGatewayWrite";
 import { useConfirm } from "@/hooks/useConfirm";
 import { studioBase } from "@/lib/scope";
@@ -81,11 +84,23 @@ function TeamGateway({ teamID, name }: Props) {
   );
 }
 
+const MEMBERS: Array<Order<GatewayMember>> = [byName(personName), ...byBudget<GatewayMember>()];
+
 function Budgets({ teamID, v }: { teamID: string; v: GatewayTeam }) {
   const [creating, setCreating] = useState(false);
   const [issued, setIssued] = useState<GatewayIssued | null>(null);
   const list = useGatewayWrite();
   const { confirm, dialog } = useConfirm();
+  const keys = useEveryPage(["keys", teamID], (after) => listGatewayKeys(teamID, after));
+  // Whose keys are shown, those of everybody without one.
+  const [whose, setWhose] = useState<GatewayMember | null>(null);
+  const theKeys = useRef<HTMLDivElement>(null);
+  const live = (keys.data?.pages ?? []).flatMap((p) => p.keys).filter((k) => !ended(k));
+  const showKeysOf = (who: GatewayMember) => {
+    setWhose(who);
+    theKeys.current?.scrollIntoView?.({ block: "start" });
+    theKeys.current?.focus();
+  };
   const names = new Map(v.members.map((m) => [m.user_id, personName(m)]));
   const ownerOf = (k: GatewayKey): string =>
     k.member ? (names.get(k.member) ?? "A former member") : k.bot ? `Bot ${k.bot}` : "The team";
@@ -128,25 +143,38 @@ function Budgets({ teamID, v }: { teamID: string; v: GatewayTeam }) {
         {v.members.length === 0 ? (
           <p className="py-3 text-sm text-fg-muted">This team has no member.</p>
         ) : (
-          <ul className="divide-y divide-border-subtle">
-            {v.members.map((m) => <MemberRow key={m.user_id} m={m} teamID={teamID} offered={v.offered_models} list={list} />)}
-          </ul>
+          <FindList what="members" rows={v.members} id={(m) => m.user_id} texts={(m) => [m.name, m.email]} orders={MEMBERS}>
+            {(m) => (
+              <MemberRow
+                m={m}
+                teamID={teamID}
+                offered={v.offered_models}
+                list={list}
+                keys={live.filter((k) => k.member === m.user_id).length}
+                onKeys={() => showKeysOf(m)}
+              />
+            )}
+          </FindList>
         )}
       </Card>
 
-      <Card className="space-y-2">
+      <Card ref={theKeys} tabIndex={-1} role="region" aria-label="Keys" className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-medium">Keys</h3>
           <Button size="sm" variant="primary" onClick={() => setCreating(true)}>New key</Button>
         </div>
-        <KeyPages
-          name={`team-${teamID}`}
-          read={(after) => listGatewayKeys(teamID, after)}
-          empty="No key yet. Create one for a service, a member or a bot."
-        >
-          {(keys) => (
+        {whose && (
+          <p className="flex flex-wrap items-center gap-2 text-sm">
+            Only the keys of {personName(whose)}.
+            <Button size="sm" onClick={() => setWhose(null)}>Show every key</Button>
+          </p>
+        )}
+        <KeyPages query={keys}>
+          {(read, more) => (
             <KeyList
-              keys={keys}
+              key={whose?.user_id}
+              keys={whose ? read.filter((k) => k.member === whose.user_id) : read}
+              empty={more ? undefined : whose ? "No key works for them any more." : "No key yet. Create one for a service, a member or a bot."}
               team={teamID}
               admin={{ offered: v.offered_models, ownerOf }}
               list={list}
@@ -188,16 +216,21 @@ function MemberRow({
   teamID,
   offered,
   list,
+  keys,
+  onKeys,
 }: {
   m: GatewayMember;
   teamID: string;
   offered: string[];
   list: GatewayWrite;
+  /** How many keys work for them, and what shows these. */
+  keys: number;
+  onKeys: () => void;
 }) {
   const name = personName(m);
   const closed = m.budget.state === "closed";
   return (
-    <li className="flex flex-wrap items-start gap-x-6 gap-y-3 py-3">
+    <>
       <div className="min-w-0 basis-56 grow space-y-1">
         <div className="flex flex-wrap items-center gap-2">
           <span className="min-w-0 text-sm font-medium [overflow-wrap:anywhere]">{name}</span>
@@ -205,6 +238,16 @@ function MemberRow({
         </div>
         {m.email && m.email !== name && <p className="break-words text-xs text-fg-muted">{m.email}</p>}
         {closed && <p className="text-xs text-warning-fg">Access {stopText(m.budget)}.</p>}
+        {keys > 0 && (
+          <button
+            type="button"
+            className="text-xs text-fg-muted underline underline-offset-2 hover:text-fg-default"
+            aria-label={`Show the ${keys === 1 ? "key" : `${keys} keys`} of ${name}`}
+            onClick={onKeys}
+          >
+            {keys === 1 ? "1 key" : `${keys} keys`}
+          </button>
+        )}
         {m.budget.models.length > 0 && <p className="break-words text-xs text-fg-muted">Only {m.budget.models.join(", ")}</p>}
       </div>
       <div className="min-w-0 basis-52 grow">
@@ -216,7 +259,7 @@ function MemberRow({
           <BudgetLine budget={m.budget} />
         )}
       </div>
-      <div className="flex flex-wrap gap-1">
+      <div className="flex flex-wrap gap-1 sm:w-52 sm:justify-end">
         {hasStop(m.budget, "removed") && (
           <Button
             size="sm"
@@ -229,6 +272,6 @@ function MemberRow({
         )}
         <BudgetActions who={name} budget={m.budget} writes={memberBudget(teamID, m.user_id)} offered={offered} list={list} />
       </div>
-    </li>
+    </>
   );
 }

@@ -127,11 +127,14 @@ export function ProviderDrawer({ provider, onClose }: { provider?: GatewayProvid
         <div className="flex flex-col gap-2">
           <Checkbox label="On: its models can serve" checked={draft.enabled} onChange={(e) => set({ enabled: e.target.checked })} />
           <Checkbox
-            label="It does not bill the calls it fails"
-            help="Without it, a call that fails after it was sent counts for all that it could have cost."
+            label="The provider does not charge for the calls that it fails"
             checked={draft.failuresUnbilled}
             onChange={(e) => set({ failuresUnbilled: e.target.checked })}
           />
+          <p className="pl-6 text-xs text-fg-muted">
+            Tick it only if its terms of billing say so: such a call then costs the budgets nothing. Without it, a call
+            that fails after it was sent counts for all that it could have cost.
+          </p>
         </div>
         {invalid && <InlineBanner tone="danger" layout="inline">{invalid}</InlineBanner>}
         {failure && !changed && <InlineBanner tone="danger" layout="inline">{failure.text}</InlineBanner>}

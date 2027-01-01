@@ -151,12 +151,30 @@ describe("the budgets of the platform", () => {
     expect(screen.queryByText(/Nothing bounds/)).toBeNull();
   });
 
-  it("go page by page", async () => {
+  it("are all read, a page after the other", async () => {
     platform[""] = { budget: budget(3, 5e6), orgs: [{ org_id: "o1", name: "Fabrique", budget: budget(2, 1e6) }], next: "org:o1" };
     platform["org:o1"] = { budget: budget(3, 5e6), orgs: [{ org_id: "o7", budget: budget(2, 1e6) }] };
     show();
-    await press("More organizations");
     await screen.findByText("o7");
+    expect(screen.queryByText(/Reading the other organizations/)).toBeNull();
+  });
+});
+
+describe("a gateway that is not ready", () => {
+  it("says what is left, until nothing is", async () => {
+    platform = { "": { budget: budget(3, 5e6), orgs: [] } };
+    show();
+    const card = await screen.findByRole("region", { name: "Before the first call" });
+    expect(within(card).getByText("Before the first call: 2 of 4 done")).toBeTruthy();
+    expect(within(card).getByText("deep is ready: turn it on.")).toBeTruthy();
+    await press("A model that serves: open the models and providers");
+    await screen.findByRole("button", { name: "New model" });
+    cleanup();
+    catalog.models = [model({ enabled: true })];
+    platform[""] = { budget: budget(3, 5e6), orgs: [{ org_id: "o1", budget: budget(2, 1e6) }] };
+    show();
+    await screen.findByText("o1");
+    expect(screen.queryByRole("region", { name: "Before the first call" })).toBeNull();
   });
 });
 

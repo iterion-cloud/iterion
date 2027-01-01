@@ -9,11 +9,12 @@ import { Select } from "@/components/ui/Select";
 import { formatDateTime } from "@/lib/format";
 import type { BudgetWrites, GatewayBudget } from "@/api/llmGateway";
 
-import { hasStop, limited, periodName } from "./budget";
+import { hasStop, limited, periodName, type LimitedWindow } from "./budget";
 import { Changed } from "./Changed";
 import { LimitFields } from "./LimitFields";
 import { draftOf, limitsText, readLimits } from "./limits";
-import { eurosText, formatEuros, parseEuros } from "./money";
+import { eurosText, formatEuros, formatLeft, parseEuros } from "./money";
+import { RowMenu, type RowAction } from "./RowMenu";
 import { useGatewayWrite, type GatewayWrite } from "./useGatewayWrite";
 
 interface Props {
@@ -29,16 +30,19 @@ interface Props {
   opens?: boolean;
   /** Why the budget cannot be changed any more. An open form stays, and says it. */
   over?: string;
+  /** What else can be done with the row, in a menu. The top-up joins them there. */
+  more?: RowAction[];
 }
 
 /**
  * BudgetActions are the three gestures of every budget. A pause is one click: it is
  * what stops the spending, and one click undoes it.
  */
-export function BudgetActions({ who, budget, writes, offered, list, opens = false, over }: Props) {
+export function BudgetActions({ who, budget, writes, offered, list, opens = false, over, more }: Props) {
   const [open, setOpen] = useState<"limits" | "top-up" | null>(null);
   const paused = hasStop(budget, "paused");
   const opening = opens && budget.state === "unopened";
+  const tops = limited(budget).length > 0;
   return (
     <>
       {!over && (
@@ -46,7 +50,7 @@ export function BudgetActions({ who, budget, writes, offered, list, opens = fals
           {opening ? "Give a budget" : "Limits"}
         </Button>
       )}
-      {!over && limited(budget).length > 0 && (
+      {!over && !more && tops && (
         <Button size="sm" aria-label={`Top up ${who}`} onClick={() => setOpen("top-up")}>
           Top up
         </Button>
@@ -60,6 +64,9 @@ export function BudgetActions({ who, budget, writes, offered, list, opens = fals
         >
           {paused ? "Resume" : "Pause"}
         </Button>
+      )}
+      {!over && more && (
+        <RowMenu who={who} actions={[...(tops ? [{ label: "Top up…", onSelect: () => setOpen("top-up") }] : []), ...more]} />
       )}
       {open === "limits" && (
         <LimitsDrawer who={who} budget={budget} writes={writes} offered={offered} over={over} onClose={() => setOpen(null)} />
@@ -151,7 +158,7 @@ function TopUpDrawer({ who, budget, writes, over, onClose }: Omit<Props, "list" 
       open
       onOpenChange={(v) => { if (!v) onClose(); }}
       title={`Top up ${who}`}
-      description="Extra for the current period only. The limit itself does not change."
+      description="Extra for the current period only. The limit itself does not change, and the budgets above this one still apply."
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
@@ -191,7 +198,7 @@ function TopUpDrawer({ who, budget, writes, over, onClose }: Omit<Props, "list" 
             />
           </div>
           <p id={`${id}-preview`} className="text-xs text-fg-muted">
-            {preview(w.limit - w.top_up, w.top_up, amount, w.resets_at)}
+            {preview(w, amount)}
           </p>
           {failure && !changed && <InlineBanner tone="danger" layout="inline">{failure.text}</InlineBanner>}
         </div>
@@ -200,9 +207,12 @@ function TopUpDrawer({ who, budget, writes, over, onClose }: Omit<Props, "list" 
   );
 }
 
-function preview(base: number, before: number, amount: number | null, resets?: string): string {
-  const until = resets ? `until ${formatDateTime(resets)}` : "for good, since this budget never starts again";
+function preview(w: LimitedWindow, amount: number | null): string {
+  const before = w.top_up;
+  const base = w.limit - before;
+  const until = w.resets_at ? `until ${formatDateTime(w.resets_at)}` : "for good, since this budget never starts again";
   if (amount === null) return `Write an amount in euros such as 10 or 12.50. The limit is ${formatEuros(base)}.`;
   const replaces = before > 0 ? ` It replaces the ${formatEuros(before)} there is.` : "";
-  return `${formatEuros(base)} + ${formatEuros(amount)} = ${formatEuros(base + amount)} ${until}.${replaces}`;
+  const then = Math.max(0, base + amount - w.spent - w.held);
+  return `${formatEuros(base)} + ${formatEuros(amount)} = ${formatEuros(base + amount)} ${until}.${replaces} Available then: ${formatLeft(then)}.`;
 }

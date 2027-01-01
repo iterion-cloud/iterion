@@ -2,7 +2,6 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "wouter";
 
-import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { Combobox } from "@/components/ui/Combobox";
 import { InlineBanner } from "@/components/ui/InlineBanner";
@@ -10,24 +9,38 @@ import { TableSkeleton } from "@/components/ui/Table";
 import { BudgetActions } from "@/components/Gateway/BudgetActions";
 import { BudgetBadge, BudgetLine, BudgetWindows } from "@/components/Gateway/BudgetState";
 import { limited, stopText } from "@/components/Gateway/budget";
+import { byBudget, byName, type Order } from "@/components/Gateway/find";
+import { FindList } from "@/components/Gateway/FindList";
 import { ReadFailure } from "@/components/Gateway/ReadFailure";
+import { Setup } from "@/components/Gateway/Setup";
+import { setupSteps } from "@/components/Gateway/setupSteps";
 import { useDrill } from "@/components/Gateway/useDrill";
+import { useEveryPage } from "@/components/Gateway/useEveryPage";
 import { useGatewayWrite, type GatewayWrite } from "@/components/Gateway/useGatewayWrite";
 import { GATEWAY_QUERY } from "@/api/llmGateway";
-import { getOrgGateway, getPlatformGateway, orgBudget, platformBudget, type GatewayPlatform } from "@/api/llmGatewayPlatform";
+import { getOrgGateway, getPlatformGateway, orgBudget, platformBudget, type GatewayCatalog, type GatewayPlatform } from "@/api/llmGatewayPlatform";
 
 import { useGatewayOrgs } from "./useGatewayOrgs";
 
+type Org = GatewayPlatform["orgs"][number];
+const orgName = (o: Org): string => o.name || o.org_id;
+const ORGS: Array<Order<Org>> = [byName(orgName), ...byBudget<Org>()];
+
 /** PlatformBudgets is what the whole gateway may spend, and each organization of it. */
-export function PlatformBudgets({ offered }: { offered: string[] }) {
-  const query = usePage();
+export function PlatformBudgets({ catalog, onModels }: { catalog?: GatewayCatalog; onModels: () => void }) {
+  const query = useEveryPage(["platform"], getPlatformGateway);
   const list = useGatewayWrite();
-  const v = query.data;
-  if (!v) return <PageState query={query} />;
+  const drill = useDrill("org");
+  const offered = (catalog?.models ?? []).map((m) => m.name);
+  const pages = query.data?.pages ?? [];
+  const v = pages[0];
+  if (!v) return query.isError ? <ReadFailure what="The budgets" query={query} /> : <TableSkeleton rows={3} cols={4} />;
+  const orgs = pages.flatMap((p) => p.orgs);
   const unlimited = v.budget.state !== "unopened" && limited(v.budget).length === 0;
   return (
     <div className="space-y-6">
       <ReadFailure what="The budgets" query={query} />
+      {catalog && <Setup steps={setupSteps(v.budget, orgs, catalog)} onModels={onModels} />}
       {list.failure && (
         <InlineBanner tone="danger" layout="inline" dismissable onDismiss={list.clear}>{list.failure.text}</InlineBanner>
       )}
@@ -57,62 +70,33 @@ export function PlatformBudgets({ offered }: { offered: string[] }) {
         <p className="text-xs text-fg-muted">
           The gateway opens to an organization with its budget. Its own administrators share it between their teams.
         </p>
-        <OrgRows v={v} offered={offered} list={list} />
-        <NewOrg known={v.orgs.map((o) => o.org_id)} offered={offered} list={list} />
+        <FindList what="organizations" rows={orgs} id={(o) => o.org_id} texts={(o) => [o.name, o.org_id]} orders={ORGS}>
+          {(o) => <OrgRow o={o} offered={offered} list={list} href={drill.href(o.org_id)} />}
+        </FindList>
+        {query.hasNextPage && !query.isError && <p className="text-xs text-fg-muted">Reading the other organizations…</p>}
+        {/* Another one is chosen once those that have a budget are all known. */}
+        {!query.hasNextPage && <NewOrg known={orgs.map((o) => o.org_id)} offered={offered} list={list} />}
       </Card>
     </div>
   );
 }
 
-const usePage = (after?: string) =>
-  useQuery({ queryKey: [GATEWAY_QUERY, "platform", after ?? ""], queryFn: () => getPlatformGateway(after) });
-
-function PageState({ query }: { query: ReturnType<typeof usePage> }) {
-  return query.isError ? <ReadFailure what="The budgets" query={query} /> : <TableSkeleton rows={3} cols={4} />;
-}
-
-function OrgRows({ v, offered, list }: { v: GatewayPlatform; offered: string[]; list: GatewayWrite }) {
-  const [more, setMore] = useState(false);
-  const drill = useDrill("org");
+function OrgRow({ o, offered, list, href }: { o: Org; offered: string[]; list: GatewayWrite; href: string }) {
+  const name = orgName(o);
   return (
     <>
-      <ul className="divide-y divide-border-subtle">
-        {v.orgs.map((o) => {
-          const name = o.name || o.org_id;
-          return (
-            <li key={o.org_id} className="flex flex-wrap items-start gap-x-6 gap-y-3 py-3">
-              <div className="min-w-0 basis-56 grow space-y-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Link href={drill.href(o.org_id)} className="break-words text-sm font-medium underline-offset-2 hover:underline">
-                    {name}
-                  </Link>
-                  <BudgetBadge budget={o.budget} />
-                </div>
-                {o.budget.state === "closed" && <p className="text-xs text-warning-fg">Access {stopText(o.budget)}.</p>}
-                {o.budget.models.length > 0 && <p className="break-words text-xs text-fg-muted">Only {o.budget.models.join(", ")}</p>}
-              </div>
-              <div className="min-w-0 basis-52 grow"><BudgetLine budget={o.budget} /></div>
-              <div className="flex flex-wrap gap-1">
-                <BudgetActions who={name} budget={o.budget} writes={orgBudget(o.org_id)} offered={offered} list={list} opens />
-              </div>
-            </li>
-          );
-        })}
-      </ul>
-      {v.next && (more
-        ? <MoreOrgs after={v.next} offered={offered} list={list} />
-        : <Button size="sm" onClick={() => setMore(true)}>More organizations</Button>)}
-    </>
-  );
-}
-
-function MoreOrgs({ after, offered, list }: { after: string; offered: string[]; list: GatewayWrite }) {
-  const query = usePage(after);
-  if (!query.data) return <PageState query={query} />;
-  return (
-    <>
-      <ReadFailure what="These organizations" query={query} />
-      <OrgRows v={query.data} offered={offered} list={list} />
+      <div className="min-w-0 basis-56 grow space-y-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <Link href={href} className="break-words text-sm font-medium underline-offset-2 hover:underline">{name}</Link>
+          <BudgetBadge budget={o.budget} />
+        </div>
+        {o.budget.state === "closed" && <p className="text-xs text-warning-fg">Access {stopText(o.budget)}.</p>}
+        {o.budget.models.length > 0 && <p className="break-words text-xs text-fg-muted">Only {o.budget.models.join(", ")}</p>}
+      </div>
+      <div className="min-w-0 basis-52 grow"><BudgetLine budget={o.budget} /></div>
+      <div className="flex flex-wrap gap-1 sm:w-52 sm:justify-end">
+        <BudgetActions who={name} budget={o.budget} writes={orgBudget(o.org_id)} offered={offered} list={list} opens />
+      </div>
     </>
   );
 }

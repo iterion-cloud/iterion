@@ -11,6 +11,8 @@ import { BudgetActions } from "@/components/Gateway/BudgetActions";
 import { AboveBanner, BudgetBadge, BudgetLine, BudgetWindows } from "@/components/Gateway/BudgetState";
 import { stopText } from "@/components/Gateway/budget";
 import { Back } from "@/components/Gateway/Back";
+import { byBudget, byName, type Order } from "@/components/Gateway/find";
+import { FindList } from "@/components/Gateway/FindList";
 import { ReadFailure } from "@/components/Gateway/ReadFailure";
 import { Usage } from "@/components/Gateway/Usage";
 import { useDrill } from "@/components/Gateway/useDrill";
@@ -48,7 +50,7 @@ function OrgGateway({ orgID, name }: Props) {
     return (
       <div className="space-y-4">
         <Back href={drill.href(null)}>Every team</Back>
-        <GatewayTab teamID={team.team_id} name={team.name || team.team_id} />
+        <GatewayTab teamID={team.team_id} name={teamName(team)} />
       </div>
     );
   }
@@ -74,6 +76,10 @@ function OrgGateway({ orgID, name }: Props) {
   );
 }
 
+type Team = GatewayOrg["teams"][number];
+const teamName = (t: Team): string => t.name || t.team_id;
+const TEAMS: Array<Order<Team>> = [byName(teamName), ...byBudget<Team>()];
+
 function Budgets({ v, list, href }: { v: GatewayOrg; list: GatewayWrite; href: (team: string) => string }) {
   return (
     <>
@@ -98,20 +104,20 @@ function Budgets({ v, list, href }: { v: GatewayOrg; list: GatewayWrite; href: (
         {v.teams.length === 0 ? (
           <p className="py-3 text-sm text-fg-muted">This organization has no team.</p>
         ) : (
-          <ul className="divide-y divide-border-subtle">
-            {v.teams.map((t) => <TeamRow key={t.team_id} t={t} org={v} list={list} href={href(t.team_id)} />)}
-          </ul>
+          <FindList what="teams" rows={v.teams} id={(t) => t.team_id} texts={(t) => [t.name, t.team_id]} orders={TEAMS}>
+            {(t) => <TeamRow t={t} org={v} list={list} href={href(t.team_id)} />}
+          </FindList>
         )}
       </Card>
     </>
   );
 }
 
-function TeamRow({ t, org, list, href }: { t: GatewayOrg["teams"][number]; org: GatewayOrg; list: GatewayWrite; href: string }) {
-  const name = t.name || t.team_id;
+function TeamRow({ t, org, list, href }: { t: Team; org: GatewayOrg; list: GatewayWrite; href: string }) {
+  const name = teamName(t);
   const unopened = t.budget.state === "unopened";
   return (
-    <li className="flex flex-wrap items-start gap-x-6 gap-y-3 py-3">
+    <>
       <div className="min-w-0 basis-56 grow space-y-1">
         <div className="flex flex-wrap items-center gap-2">
           {unopened ? (
@@ -130,7 +136,7 @@ function TeamRow({ t, org, list, href }: { t: GatewayOrg["teams"][number]; org: 
       <div className="min-w-0 basis-52 grow">
         {unopened ? <p className="text-xs text-fg-muted">No access.</p> : <BudgetLine budget={t.budget} />}
       </div>
-      <div className="flex flex-wrap gap-1">
+      <div className="flex flex-wrap gap-1 sm:w-52 sm:justify-end">
         <BudgetActions
           who={name}
           budget={t.budget}
@@ -140,6 +146,6 @@ function TeamRow({ t, org, list, href }: { t: GatewayOrg["teams"][number]; org: 
           opens
         />
       </div>
-    </li>
+    </>
   );
 }
