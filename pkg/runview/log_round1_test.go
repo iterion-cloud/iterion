@@ -70,28 +70,50 @@ func TestReArmPublishesTheStopCause(t *testing.T) {
 // its window opened: a run resumed inside the window keeps its stream.
 func TestSettleReReadsTheRunBeforeEnding(t *testing.T) {
 	prevSettle, prevEvery := logTerminalSettle, logTerminalSettleEvery
-	logTerminalSettle, logTerminalSettleEvery = 250*time.Millisecond, 10*time.Millisecond
+	logTerminalSettle, logTerminalSettleEvery = time.Millisecond, time.Millisecond
 	t.Cleanup(func() { logTerminalSettle, logTerminalSettleEvery = prevSettle, prevEvery })
-	tightenBoundLogPoll(t, 20*time.Millisecond)
+	tightenBoundLogPoll(t, time.Hour) // Only the immediate status poll arms the settle.
 	tightenLogLaneWait(t, 20*time.Millisecond)
 
 	svc, native := newLogLaneService(t)
 	ctx := t.Context()
 	seedLogLaneRun(t, native, "r", store.RunStatusFinished)
-	writeNativeRunLog(t, native, "r", "before\n")
+	const before = "before\n"
+	writeNativeRunLog(t, native, "r", before)
 
-	sub := subscribeBoundLogs(t, svc, "r")
-	sink := newLogSink(sub)
-	sink.awaitText(t, "before\n", 2*time.Second)
-
-	// The run resumes inside the settle window, and its producer writes again.
-	if err := native.UpdateRunStatus(ctx, "r", store.RunStatusRunning, ""); err != nil {
-		t.Fatalf("UpdateRunStatus: %v", err)
+	// Resume just before the merge re-reads the status, even if the subscriber
+	// takes longer than the entire settle window to see the first bytes.
+	resumed := make(chan error, 1)
+	svc.liveEvents.beforeLogSettleEnd = func() {
+		resumed <- native.UpdateRunStatus(ctx, "r", store.RunStatusRunning, "")
 	}
-	writeNativeRunLog(t, native, "r", "before\nafter\n")
+	sink := newLogSink(subscribeBoundLogs(t, svc, "r"))
+	sink.awaitText(t, before, 2*time.Second)
+	select {
+	case err := <-resumed:
+		if err != nil {
+			t.Fatalf("resume: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("settle never reached its final decision")
+	}
+	if err := native.AppendRunLog(ctx, "r", int64(len(before)), []byte("after\n")); err != nil {
+		t.Fatal(err)
+	}
+	sink.awaitText(t, before+"after\n", 2*time.Second)
 
-	sink.awaitText(t, "before\nafter\n", 2*time.Second)
-	sink.assertOpen(t, 300*time.Millisecond)
+	// A final drain could also deliver the new bytes. Only the explicit
+	// service stop should end the stream.
+	stopCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := svc.liveEvents.stop(stopCtx); err != nil {
+		t.Fatal(err)
+	}
+	text, errs := sink.awaitEnd(t, 2*time.Second)
+	by, applies := svc.liveEvents.logEndBy("r")
+	if by != logEndByStop || applies != 0 || text != before+"after\n" || !hasError(errs, runstream.ErrSourceClosed) {
+		t.Fatalf("end = %q (%d applications), text = %q, errors = %v, want only the service stop and all bytes", by, applies, text, errs)
+	}
 }
 
 // A retained PAUSE is not the truth of a run the status re-reads as terminal:
