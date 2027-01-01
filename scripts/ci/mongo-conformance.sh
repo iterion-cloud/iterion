@@ -206,7 +206,7 @@ say "mongo-conformance: container $CONTAINER on 127.0.0.1:$PORT"
 # Guarded rather than left to `set -e`: an image this host cannot pull (no
 # network), a port or a pinned name already taken is a machine that cannot
 # judge, not a red tree.
-docker run --rm -d --name "$CONTAINER" --label "$OWNER_LABEL=$RUN_TOKEN" --ulimit nofile=131072:131072 \
+docker run --rm -d --name "$CONTAINER" --label "$OWNER_LABEL=$RUN_TOKEN" --ulimit nofile=1048576:1048576 \
 	-p "127.0.0.1:$PORT:$PORT" mongo:8.0 \
 	--replSet rs0 --bind_ip_all --port "$PORT" --setParameter enableTestCommands=1 > /dev/null || {
 	say "mongo-conformance: the mongo:8.0 container would not start (an image this host cannot"

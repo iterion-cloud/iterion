@@ -312,7 +312,7 @@ The member advertises the same port inside and outside the container.
 ```bash
 start_iterion_test_replica() {
   local id state i
-  id=$(docker run --rm -d --ulimit nofile=131072:131072 \
+  id=$(docker run --rm -d --ulimit nofile=1048576:1048576 \
     -p 127.0.0.1:27018:27018 mongo:8.0 --replSet rs0 --bind_ip_all --port 27018 \
     --setParameter enableTestCommands=1) || return 1
   for i in $(seq 1 30); do
@@ -412,7 +412,7 @@ the real `mongostore.SaveRun`.
 name=iterion-mongo-sock                    # your own name: never a running container's
 sockdir=${TMPDIR:-/tmp}/$name              # outside the repo; mongod creates the socket here
 mkdir -p "$sockdir" && chmod 0777 "$sockdir"   # the image's mongod is not your uid
-docker run --rm -d --name "$name" --ulimit nofile=131072:131072 \
+docker run --rm -d --name "$name" --ulimit nofile=1048576:1048576 \
   -v "$sockdir":/sock mongo:8.0 --replSet rs0 \
   --unixSocketPrefix /sock --filePermissions 0777 --setParameter enableTestCommands=1
 # mongod answers a few seconds after the container exists — initiating before

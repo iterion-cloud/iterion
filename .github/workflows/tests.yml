@@ -1263,9 +1263,11 @@ jobs:
         # so change-streams and transactions work — both required by the
         # conformance suite (event seq monotonicity + LockExclusivity). Same
         # docker-run pattern as nats-conformance.
-        # --ulimit nofile is MongoDB's recommended limit: every collection and
-        # index is an open file, the suites create a database per test, and a
-        # mongod that runs out of descriptors aborts mid-job (#4670).
+        # Every collection and index is an open file, the suites create a
+        # database per test, and mongod keeps an idle file open for ten
+        # minutes: a runner fast enough passes the 64000 that MongoDB
+        # recommends, and a mongod that runs out of descriptors aborts mid-job
+        # (#4670). --ulimit nofile is the most a kernel gives by default.
         # The data lives in memory: nothing here outlives the container, and
         # the suites spend their time creating collections and waiting for
         # majority writes, each one a flush to the runner's disk. The size is a
@@ -1273,7 +1275,7 @@ jobs:
         # room for both.
         run: |
           set -euo pipefail
-          docker run -d --name mongo-rs --ulimit nofile=64000:64000 --tmpfs /data/db:size=8g \
+          docker run -d --name mongo-rs --ulimit nofile=1048576:1048576 --tmpfs /data/db:size=8g \
             -p 127.0.0.1:27017:27017 \
             mongo:8.0 \
             --replSet rs0 --bind_ip_all --setParameter enableTestCommands=1 --wiredTigerCacheSizeGB 4
