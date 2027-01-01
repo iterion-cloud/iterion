@@ -13,6 +13,7 @@ import (
 
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/catalog"
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/ledger"
+	"github.com/iterion-cloud/iterion/pkg/llmgateway/usage"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/pricefeed"
 	"github.com/iterion-cloud/iterion/pkg/secure/seal"
@@ -118,6 +119,20 @@ func TestEachMongoRoleIsEnoughAndNoMore(t *testing.T) {
 	must("the gateway settles it", led.Settle(ctx, at, ledger.Outcome{Amount: 2}))
 	_, err = led.Sweep(ctx)
 	must("the gateway sweeps", err)
+	proof.Rev, proof.Done, proof.Spent = 2, 1, 1
+	must("a certification that spent", a.Catalog.PutCertification(ctx, proof))
+	must("the administration counts the calls", a.Count(ctx))
+	must("the administration counts them with a clock that is wrong", a.Usage.Count(ctx, now.Add(72*time.Hour)))
+	must("the administration counts them again", a.Count(ctx))
+	day := usage.DayOf(now, time.UTC)
+	used, err := a.Usage.Report(ctx, usage.Query{From: day, To: usage.DayOf(now.Add(time.Hour), time.UTC), Most: 1})
+	must("the administration reads what was used", err)
+	if used.Total.Amount != 2 {
+		t.Errorf("the usage: %+v", used.Total)
+	}
+	if trials, err := a.Usage.Trials(ctx, day, usage.DayOf(now.Add(time.Hour), time.UTC)); err != nil || len(trials) != 1 {
+		t.Errorf("the certifications: %+v, %v", trials, err)
+	}
 	digest := strings.Repeat("0", 96)
 	must("the gateway suspends a target", served.Suspend(ctx, catalog.Suspension{ID: digest, Model: "m", Attempt: at.ID, At: time.Now().UTC()}))
 

@@ -31,6 +31,7 @@ import (
 	gatewayadmin "github.com/iterion-cloud/iterion/pkg/llmgateway/admin"
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/catalog"
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/ledger"
+	"github.com/iterion-cloud/iterion/pkg/llmgateway/usage"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/mail"
 	"github.com/iterion-cloud/iterion/pkg/pat"
@@ -210,6 +211,7 @@ func TestStudioAuthenticationServer(t *testing.T) {
 		Directory: gatewayadmin.Identities{Store: users}, Sealer: ring, Transport: nobodyAnswers{}, Log: iterlog.Nop()}
 	gateway.Books, err = ledger.New(gateway.Ledger, ledger.Options{Location: time.UTC})
 	must(err)
+	gateway.Usage = usage.NewMemory(gateway.Ledger, gateway.Books.Kept(), time.UTC)
 	s := New(Config{
 		WorkDir: t.TempDir(), Bind: "127.0.0.1", SkipProjectRegistration: true, Mode: "cloud",
 		LLMGateway:  gatewayadmin.LinkForTest(gateway, platformcfg.LLMGatewayMark{Store: platformcfg.NewMemoryStore[platformcfg.LLMGateway]()}),
@@ -361,6 +363,23 @@ func TestStudioAuthenticationServer(t *testing.T) {
 			must(err)
 			must(gateway.Books.Settle(ctx, call, ledger.Outcome{Amount: 12_500_000}))
 			value = member.ActiveTeamID
+		case "used":
+			// The member and a bot used it, today and the days before, and a
+			// certification did.
+			keys := []gatewayadmin.NewKey{{Member: member.User.ID, Name: "team/member/opencode"}, {Bot: "revi", Name: "services/revi/a-name-as-long-as-a-convention-makes-them/team"}}
+			for i, k := range keys {
+				k.Request, k.Team = fmt.Sprint("used-", i), member.ActiveTeamID
+				issued, _, err := gateway.CreateKey(ctx, k, owner.ID)
+				must(err)
+				for ago := range 3 {
+					must(gateway.Ledger.Insert(ctx, endedCall(gateway.Books, now().AddDate(0, 0, -ago), ledger.Micros(1_250_000*(ago+1)*(2-i)), issued.Holders()...)))
+				}
+			}
+			guess := endedCall(gateway.Books, now(), 500_000, ledger.Org(member.ActiveOrgID), ledger.Team(member.ActiveTeamID))
+			guess.Usage, guess.Estimated = nil, true
+			must(gateway.Ledger.Insert(ctx, guess))
+			must(gateway.Usage.PutTrial(ctx, usage.Trial{ID: "one", Model: "mistral/deep:v4", Provider: "scw", Day: usage.DayOf(now(), time.UTC), Calls: 500, Spent: 1_210_000, Over: true}))
+			must(gateway.Count(ctx))
 		case "sameTeam":
 			must(users.UpsertOrgMembership(ctx, identity.OrgMembership{UserID: owner.ID, OrgID: member.ActiveOrgID, Role: identity.OrgRoleMember, JoinedAt: now()}))
 			must(users.UpsertMembership(ctx, identity.Membership{UserID: owner.ID, TeamID: member.ActiveTeamID, Role: identity.RoleMember, JoinedAt: now()}))

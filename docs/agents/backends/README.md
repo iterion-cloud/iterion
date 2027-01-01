@@ -5,8 +5,8 @@
 | [backend-selection.md](backend-selection.md) | Wrong backend; leaving a bridge. |
 | [ACP](../../acp-turns.md) | v2 through claw, launcher relay, Claude and Codex proofs, checkpoint handoff, crash recovery. |
 | [Capabilities](../../backend-capability-registry.md) | Facts, proofs and registry guards. |
-| [gateway.md](gateway.md) | `openai_compatible/…`, catalog, feed scopes, declarations, effort diagnostics, refusals, [images](image-acceptance.md), [own one](llm-gateway.md), [its keys](llm-gateway-administration.md). |
-| [key-pools.md](key-pools.md) | Named credential pools attached per scope, the fallback strategy, an entry that never serves, debugging the margins (ADR-164). |
+| [gateway.md](gateway.md) | `openai_compatible/…`, catalog, feed scopes, declarations, efforts, refusals, [images](image-acceptance.md), [own one](llm-gateway.md), [keys](llm-gateway-administration.md), [usage](llm-gateway-usage.md). |
+| [key-pools.md](key-pools.md) | Named credential pools attached per scope, the fallback strategy, an entry that never serves, margins (ADR-164). |
 | [fallbacks-and-parity.md](fallbacks-and-parity.md) | `fallbacks:`, resumed inputs, route pins, mounts, C136/C173/C176, harness parity, forfait degradation. |
 | [facade-substitution.md](facade-substitution.md) | GLM/Kimi served under a claude/gpt label, or a base URL the substitution verdict ignores. |
 | [metering.md](metering.md) | Delegate output ownership, trusted counters, reserved metadata, interaction and retry costs. |

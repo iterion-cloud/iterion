@@ -4,7 +4,7 @@
 
 import { ApiError } from "./client";
 import type { components } from "./schema";
-import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from "./typed";
+import { apiDelete, apiGet, apiGetText, apiPatch, apiPost, apiPut } from "./typed";
 import { errorMessage } from "@/lib/errorHints";
 
 type Schemas = components["schemas"];
@@ -20,6 +20,8 @@ export type GatewayMine = Schemas["GatewayMyView"];
 export type GatewayMyTeam = Schemas["GatewayMyTeamView"];
 export type GatewayCallable = Schemas["GatewayCallable"];
 export type NewGatewayKey = Schemas["GatewayCreateKeyRequest"];
+export type GatewayUsage = Schemas["GatewayUsageView"];
+export type GatewayUsageLine = Schemas["GatewayUsageLine"];
 
 // Every query of the gateway starts with this key: one write changes what several
 // of them show.
@@ -33,6 +35,33 @@ export const getTeamGateway = (team: string): Promise<GatewayTeam> =>
 
 export const listGatewayKeys = (team: string, after?: string): Promise<GatewayKeys> =>
   apiGet("/api/teams/{id}/gateway/keys", { params: { id: team }, query: { after } });
+
+/** UsageScope is whose usage a report is about: "mine" is what the caller used in a team. */
+export type UsageScope = { level: "platform" } | { level: "org" | "team" | "mine"; id: string };
+
+/** UsageAsk says which days, this month without them, and what tells the lines apart, separated by commas. */
+export interface UsageAsk {
+  from?: string;
+  to?: string;
+  by: string;
+}
+
+export function getGatewayUsage(scope: UsageScope, query: UsageAsk & { format?: "csv" }, get = apiGet): Promise<GatewayUsage> {
+  switch (scope.level) {
+    case "platform":
+      return get("/api/gateway/usage", { query });
+    case "org":
+      return get("/api/orgs/{id}/gateway/usage", { params: { id: scope.id }, query });
+    case "team":
+      return get("/api/teams/{id}/gateway/usage", { params: { id: scope.id }, query });
+    case "mine":
+      return get("/api/me/gateway/usage", { query: { ...query, team_id: scope.id } });
+  }
+}
+
+/** getGatewayUsageFile is the same report, whole, for a spreadsheet: the schema types its JSON alone. */
+export const getGatewayUsageFile = (scope: UsageScope, ask: UsageAsk): Promise<string> =>
+  getGatewayUsage(scope, { ...ask, format: "csv" }, apiGetText as unknown as typeof apiGet) as Promise<unknown> as Promise<string>;
 
 // The three gestures every budget takes.
 export interface BudgetWrites {

@@ -46,6 +46,14 @@ func (w Window) validate() error {
 	return nil
 }
 
+// Day returns the date of a window that is one day, without a time zone.
+func (w Window) Day() (time.Time, error) {
+	if w.Period != Day {
+		return time.Time{}, fmt.Errorf("ledger: %s is not a day", w.Key)
+	}
+	return time.Parse(keys[Day], w.Key)
+}
+
 // WindowsAt returns the window of every period that contains t, in loc. A
 // holder counts all of them, limited or not, so a limit set in the middle of a
 // period applies to what the period already spent.

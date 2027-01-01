@@ -2273,6 +2273,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/gateway/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/gateway/usage
+         * @description A super-admin, or an administrator of the LLM gateway for the whole platform. What was used, by day: the calls that ended by counted_at, told apart by ?by=, the 1,000 dearest lines, and the total of all of them. The budgets do not read it. Amounts are whole micro-euros before tax. It also has the certifications, which no budget counts.
+         */
+        get: operations["getGatewayUsage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/legal/{slug}": {
         parameters: {
             query?: never;
@@ -2496,6 +2516,26 @@ export interface paths {
          * @description What the caller may still spend in each of their teams the gateway is open to, or in ?team_id= alone, and their own keys, a page at a time. Amounts are whole micro-euros before tax.
          */
         get: operations["getMeGateway"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/me/gateway/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/me/gateway/usage
+         * @description What the caller used in one of their teams, with their own keys. What was used, by day: the calls that ended by counted_at, told apart by ?by=, the 1,000 dearest lines, and the total of all of them. The budgets do not read it. Amounts are whole micro-euros before tax.
+         */
+        get: operations["getMeGatewayUsage"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3521,6 +3561,28 @@ export interface paths {
          * @description An administrator of the organization, or of the LLM gateway for it. Sets what the budget may spend on top of its limit in one window, the one the caller saw. Amounts are whole micro-euros before tax.
          */
         put: operations["putOrgsByIdGatewayTeamsByTeamIdTopUp"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/orgs/{id}/gateway/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * GET /api/orgs/{id}/gateway/usage
+         * @description An administrator of the organization, or of the LLM gateway for it. What was used, by day: the calls that ended by counted_at, told apart by ?by=, the 1,000 dearest lines, and the total of all of them. The budgets do not read it. Amounts are whole micro-euros before tax. A token that is bound to a team reads this team's part, and team_id says so.
+         */
+        get: operations["getOrgsByIdGatewayUsage"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -7157,6 +7219,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/teams/{id}/gateway/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * GET /api/teams/{id}/gateway/usage
+         * @description An administrator of the team or of its organization, or of the LLM gateway for it. What was used, by day: the calls that ended by counted_at, told apart by ?by=, the 1,000 dearest lines, and the total of all of them. The budgets do not read it. Amounts are whole micro-euros before tax. What the team used in another organization, before it moved, is that one's to read.
+         */
+        get: operations["getTeamsByIdGatewayUsage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/teams/{id}/intakes": {
         parameters: {
             query?: never;
@@ -10550,6 +10634,63 @@ export interface components {
             rev: number;
             suspended_by: string;
             suspended_times: number;
+        };
+        GatewayUsageLine: {
+            amount: number;
+            bot?: string;
+            cached_tokens: number;
+            calls: number;
+            corrected: number;
+            day?: string;
+            estimated_amount: number;
+            estimated_calls: number;
+            failed_calls: number;
+            input_tokens: number;
+            key_id?: string;
+            key_last4?: string;
+            key_name?: string;
+            model?: string;
+            org_id?: string;
+            org_name?: string;
+            output_tokens: number;
+            provider?: string;
+            team_id?: string;
+            team_name?: string;
+            user_id?: string;
+            user_name?: string;
+        };
+        GatewayUsageSums: {
+            amount: number;
+            cached_tokens: number;
+            calls: number;
+            corrected: number;
+            estimated_amount: number;
+            estimated_calls: number;
+            failed_calls: number;
+            input_tokens: number;
+            output_tokens: number;
+        };
+        GatewayUsageTrial: {
+            amount: number;
+            calls: number;
+            day: string;
+            ended: boolean;
+            model: string;
+            provider?: string;
+        };
+        GatewayUsageView: {
+            by: string[];
+            certifications?: components["schemas"]["GatewayUsageTrial"][];
+            /** Format: date-time */
+            counted_at?: string;
+            from: string;
+            lines: components["schemas"]["GatewayUsageLine"][];
+            more: number;
+            team_id?: string;
+            to: string;
+            today: string;
+            total: components["schemas"]["GatewayUsageSums"];
+            zone: string;
         };
         GatewayWindowView: {
             available?: number;
@@ -19468,6 +19609,77 @@ export interface operations {
             };
         };
     };
+    getGatewayUsage: {
+        parameters: {
+            query?: {
+                /** @description The first day, such as 2026-12-01, in the time zone of the budgets. Without from and to, this month. */
+                from?: string;
+                /** @description The last day, included: 366 days at most. */
+                to?: string;
+                /** @description What tells the lines apart, separated by commas: day, org, team, member, key, model, provider. Without it, the total alone. */
+                by?: string;
+                /** @description json, or csv: a file of 50,000 lines at most. */
+                format?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayUsageView"];
+                };
+            };
+            /** @description gateway_invalid: no retry makes the request right */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     getLegalBySlug: {
         parameters: {
             query?: never;
@@ -19985,6 +20197,79 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GatewayMyView"];
+                };
+            };
+            /** @description gateway_invalid: no retry makes the request right */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getMeGatewayUsage: {
+        parameters: {
+            query?: {
+                /** @description One of the caller's teams, required. */
+                team_id?: string;
+                /** @description The first day, such as 2026-12-01, in the time zone of the budgets. Without from and to, this month. */
+                from?: string;
+                /** @description The last day, included: 366 days at most. */
+                to?: string;
+                /** @description What tells the lines apart, separated by commas: day, org, team, member, key, model, provider. Without it, the total alone. */
+                by?: string;
+                /** @description json, or csv: a file of 50,000 lines at most. */
+                format?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayUsageView"];
                 };
             };
             /** @description gateway_invalid: no retry makes the request right */
@@ -22302,6 +22587,79 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GatewayBudgetView"];
+                };
+            };
+            /** @description gateway_invalid: no retry makes the request right */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getOrgsByIdGatewayUsage: {
+        parameters: {
+            query?: {
+                /** @description The first day, such as 2026-12-01, in the time zone of the budgets. Without from and to, this month. */
+                from?: string;
+                /** @description The last day, included: 366 days at most. */
+                to?: string;
+                /** @description What tells the lines apart, separated by commas: day, org, team, member, key, model, provider. Without it, the total alone. */
+                by?: string;
+                /** @description json, or csv: a file of 50,000 lines at most. */
+                format?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayUsageView"];
                 };
             };
             /** @description gateway_invalid: no retry makes the request right */
@@ -28986,6 +29344,79 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GatewayBudgetView"];
+                };
+            };
+            /** @description gateway_invalid: no retry makes the request right */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getTeamsByIdGatewayUsage: {
+        parameters: {
+            query?: {
+                /** @description The first day, such as 2026-12-01, in the time zone of the budgets. Without from and to, this month. */
+                from?: string;
+                /** @description The last day, included: 366 days at most. */
+                to?: string;
+                /** @description What tells the lines apart, separated by commas: day, org, team, member, key, model, provider. Without it, the total alone. */
+                by?: string;
+                /** @description json, or csv: a file of 50,000 lines at most. */
+                format?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayUsageView"];
                 };
             };
             /** @description gateway_invalid: no retry makes the request right */

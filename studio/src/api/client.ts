@@ -701,11 +701,12 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
 // don't sit under the BASE_URL /api root. 204 No Content returns
 // `undefined as T` so DELETE-style endpoints don't trip over an empty
 // body. isRetry: the request is a replay after its session was renewed, so a
-// 401 renews nothing more.
+// 401 renews nothing more. as "text", for a file, T is string.
 export async function apiRequest<T>(
   fullPath: string,
   init?: RequestInit,
   isRetry = false,
+  as: Answer = "json",
 ): Promise<T> {
   // Typed clients use literal /api paths. Resolve them against the same
   // configured root as request(), including the scope of a native pane.
@@ -713,13 +714,16 @@ export async function apiRequest<T>(
     fullPath = BASE_URL + fullPath.slice(4);
   }
   const send = prepareRequest(fullPath, { credentials: "include", ...init, headers: requestHeaders(fullPath, init) });
-  return sendRequest<T>(fullPath, send, isRetry ? "refreshed" : "fresh", false);
+  return sendRequest<T>(fullPath, send, isRetry ? "refreshed" : "fresh", false, as);
 }
 
 // RenewalStage is what a request already did about a 401: nothing ("fresh"),
 // replayed itself because the session was renewed after it was sent
 // ("replayed"), or had the session renewed for it ("refreshed").
 type RenewalStage = "fresh" | "replayed" | "refreshed";
+
+// Answer is how the body of a success is read.
+type Answer = "json" | "text";
 
 // requestHeaders composes a request's headers: the JSON content type (not
 // for a body the browser types itself), the tab's explicit team, then the
@@ -746,7 +750,7 @@ function requestHeaders(fullPath: string, init: RequestInit | undefined): Header
   return headers;
 }
 
-async function sendRequest<T>(fullPath: string, send: PreparedRequest, stage: RenewalStage, replay: boolean): Promise<T> {
+async function sendRequest<T>(fullPath: string, send: PreparedRequest, stage: RenewalStage, replay: boolean, as: Answer): Promise<T> {
   // Every request of both `request` wrappers, and every replay after a
   // renewal, passes here: one addressing a run this page lost (scope_lost)
   // is refused before it leaves, and one addressing a run whose birth the
@@ -787,8 +791,8 @@ async function sendRequest<T>(fullPath: string, send: PreparedRequest, stage: Re
       if (!changingRoot() && generation === sessionGeneration && sentTeamGeneration === teamGeneration) {
         if (renewal.kind === "incomplete") throw new SessionRenewalUnavailableError(null);
         if (renewal.kind === "restricted") throw new ApiError(403, "Restricted session", "restricted_session");
-        if (renewal.kind === "superseded") return sendRequest<T>(fullPath, send, "replayed", true);
-        if (renewal.kind === "renewed") return sendRequest<T>(fullPath, send, "refreshed", true);
+        if (renewal.kind === "superseded") return sendRequest<T>(fullPath, send, "replayed", true, as);
+        if (renewal.kind === "renewed") return sendRequest<T>(fullPath, send, "refreshed", true, as);
         if (renewal.kind === "unavailable") throw new SessionRenewalUnavailableError(renewal.status);
         if (onUnauthorized) onUnauthorized();
       }
@@ -813,6 +817,7 @@ async function sendRequest<T>(fullPath: string, send: PreparedRequest, stage: Re
   // 204 No Content (e.g. DELETE endpoints) has an empty body. Don't
   // try to parse it — return undefined and let the typed caller cast.
   if (res.status === 204) return undefined as unknown as T;
+  if (as === "text") return (await res.text()) as unknown as T;
   // A 2xx with a non-JSON body — e.g. the SPA index.html served for an
   // unrouted /api path — would make res.json() throw a cryptic
   // "JSON.parse: unexpected character at line 1 column 1". Surface a clear,

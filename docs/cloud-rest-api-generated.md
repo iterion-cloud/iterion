@@ -345,6 +345,7 @@ by `board_cloud_routes.go`, `board_forge.go`, `local_secrets_routes.go`, `mcp_bo
 | `PUT` | `/api/gateway/providers` | session | yes |
 | `PUT` | `/api/gateway/rate` | session | yes |
 | `PUT` | `/api/gateway/top-up` | session | yes |
+| `GET` | `/api/gateway/usage` | session | yes |
 
 ## `/api/intakes` family
 
@@ -429,6 +430,7 @@ by `board_cloud_routes.go`, `board_forge.go`, `local_secrets_routes.go`, `mcp_bo
 | `DELETE` | `/api/me/devices/{id}` | session | yes |
 | `POST` | `/api/me/email` | session | yes |
 | `GET` | `/api/me/gateway` | session | yes |
+| `GET` | `/api/me/gateway/usage` | session | yes |
 | `GET` | `/api/me/github-orgs` | session | yes |
 | `GET` | `/api/me/maintenance` | session | yes |
 | `GET` | `/api/me/mfa` | session | yes |
@@ -562,6 +564,7 @@ by `board_cloud_routes.go`, `board_forge.go`, `local_secrets_routes.go`, `mcp_bo
 | `PUT` | `/api/orgs/{id}/gateway/teams/{team_id}/limits` | session | yes |
 | `PUT` | `/api/orgs/{id}/gateway/teams/{team_id}/pause` | session | yes |
 | `PUT` | `/api/orgs/{id}/gateway/teams/{team_id}/top-up` | session | yes |
+| `GET` | `/api/orgs/{id}/gateway/usage` | session | yes |
 | `GET` | `/api/orgs/{id}/invitations` | session | yes |
 | `POST` | `/api/orgs/{id}/invitations` | session | yes |
 | `DELETE` | `/api/orgs/{id}/invitations/{invite_id}` | session | yes |
@@ -901,6 +904,7 @@ by `board_cloud_routes.go`, `board_forge.go`, `local_secrets_routes.go`, `mcp_bo
 | `PUT` | `/api/teams/{id}/gateway/members/{user_id}/pause` | session | yes |
 | `POST` | `/api/teams/{id}/gateway/members/{user_id}/reopen` | session | yes |
 | `PUT` | `/api/teams/{id}/gateway/members/{user_id}/top-up` | session | yes |
+| `GET` | `/api/teams/{id}/gateway/usage` | session | yes |
 | `GET` | `/api/teams/{id}/intakes` | session | yes |
 | `GET` | `/api/teams/{id}/intakes/{sub}` | session | yes |
 | `POST` | `/api/teams/{id}/intakes/{sub}/replay` | session | yes |

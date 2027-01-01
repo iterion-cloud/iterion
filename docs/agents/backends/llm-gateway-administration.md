@@ -14,6 +14,7 @@ decisions 2, 4 and 11; the service and its ledger are in [llm-gateway.md](llm-ga
 | `certify.go` | A certification, from its request to its record |
 | `feed.go` | What iterion is told of the models that are on |
 | `view.go`, `catalog_view.go` | What the routes answer and take, for the server and `iterion remote gateway` |
+| `usage.go` | Who used what: [llm-gateway-usage.md](llm-gateway-usage.md) |
 | `settle.go` | `Ending`, `Settle`, the reconciliation, the purge of an organization |
 | `link.go` | The server's connection, and the mark that there is a gateway |
 | `pkg/auth/gateway.go` | The writes of iterion that end an access, each between `Ending` and `Settle` |

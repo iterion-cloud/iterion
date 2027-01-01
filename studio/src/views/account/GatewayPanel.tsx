@@ -15,6 +15,7 @@ import { KeyPages } from "@/components/Gateway/KeyPages";
 import { limitsText } from "@/components/Gateway/limits";
 import { ReadFailure } from "@/components/Gateway/ReadFailure";
 import { SecretDialog } from "@/components/Gateway/SecretDialog";
+import { Usage } from "@/components/Gateway/Usage";
 import { useGatewayWrite } from "@/components/Gateway/useGatewayWrite";
 import { useAuth } from "@/auth/AuthContext";
 import { useConfirm } from "@/hooks/useConfirm";
@@ -52,6 +53,7 @@ function TeamCard({ t, baseURL }: { t: GatewayMyTeam; baseURL?: string }) {
   const { user } = useAuth();
   const [creating, setCreating] = useState(false);
   const [issued, setIssued] = useState<GatewayIssued | null>(null);
+  const [used, setUsed] = useState(false);
   const list = useGatewayWrite();
   const { confirm, dialog } = useConfirm();
   const closed = t.budget.state === "closed";
@@ -113,6 +115,13 @@ function TeamCard({ t, baseURL }: { t: GatewayMyTeam; baseURL?: string }) {
         >
           {(keys) => <KeyList keys={keys} team={t.team_id} list={list} confirm={confirm} onIssued={setIssued} />}
         </KeyPages>
+      </section>
+      <section className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h4 className="text-sm font-medium">What you used</h4>
+          <Button size="sm" aria-expanded={used} onClick={() => setUsed(!used)}>{used ? "Hide" : "Show"}</Button>
+        </div>
+        {used && <Usage scope={{ level: "mine", id: t.team_id }} />}
       </section>
       <section className="space-y-2">
         <h4 className="text-sm font-medium">Connect your tool</h4>

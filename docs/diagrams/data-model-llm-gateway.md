@@ -1,6 +1,6 @@
 # Data model — the LLM gateway's ledger
 
-Ten collections in a database of their own: what the gateway serves and to whom, and what each call may cost, then what it did.
+Thirteen collections in a database of their own: what the gateway serves and to whom, what each call may cost, then what it did, and what was used by day.
 
 > Drawn from the code of the change that adds the service ([#4820](https://github.com/iterion-cloud/iterion/issues/4820)), on main at `7f58017b5`; how this page is kept true: [README](README.md).
 
@@ -106,6 +106,7 @@ erDiagram
     int64 rev
     string token "the run; a server that finds another one lost its lease"
     string digest "the target it runs on"
+    string provider
     string state "running | passed | failed | interrupted"
     datetime lease "running past it was interrupted"
     int done "calls made, of calls"
@@ -135,6 +136,43 @@ erDiagram
 - `targets[].certified` is the digest of the target as it was certified. A target whose address, window, output cap, efforts or allowance changed since serves nothing until it is certified again, nor does one that a later certification found out, which empties it.
 - A price that is absent is unknown, and the target serves nothing; zero is a price somebody wrote.
 
+## Block 3 — what was used
+
+```mermaid
+erDiagram
+  gateway_usage {
+    object _id PK "day, org, team, member, key, model, provider: the ones of the calls' records"
+    int64 calls "those that reached a provider"
+    int64 failed "refused or failed, and free"
+    int64 input "tokens, cached included"
+    int64 cached
+    int64 output
+    int64 amount "micro-euros the budgets counted"
+    int64 estimated "calls whose usage nobody reported"
+    int64 estimated_amount "their part of amount"
+    int64 corrected "what a cost learned too late adds to amount"
+  }
+  gateway_usage_counts {
+    string _id PK "'last'"
+    datetime at "when the calls were counted last"
+  }
+  gateway_usage_trials {
+    string _id PK "gateway_certifications.token"
+    string model
+    string provider
+    string day "it began in"
+    int calls
+    int64 spent "micro-euros, in no budget"
+    bool over "false while it runs, or once its server is lost"
+  }
+  gateway_attempts }o--o| gateway_usage : "added up by $merge"
+  gateway_certifications |o--o| gateway_usage_trials : "token"
+```
+
+- iterion's administration alone reads and writes these, every five minutes on one replica. A call waits for none of them, and no budget is judged on them.
+- A row is written whole each time its day is counted. It outlives the records it comes from: 25 months.
+- `member` is empty for a key of the team or of a bot.
+
 ## Collections
 
 | collection | package | document struct | tenant field (values) | unique / TTL indexes | twin |
@@ -149,12 +187,15 @@ erDiagram
 | `gateway_suspensions` | `pkg/llmgateway/catalog` | `Suspension` | none | none unique; no TTL | `memory-only` |
 | `gateway_rate` | `pkg/llmgateway/catalog` | `Rate` | none — one document | none unique; no TTL | `memory-only` |
 | `gateway_certifications` | `pkg/llmgateway/catalog` | `Certification` | none — the platform's | none unique; no TTL | `memory-only` |
+| `gateway_usage` | `pkg/llmgateway/usage` | `Line` | `_id.org`, `_id.team` | none unique but `_id`; no TTL, each count removes the days past 25 months (`day`, `org_day`, `team_day` read them) | `memory-only` |
+| `gateway_usage_counts` | `pkg/llmgateway/usage` | — | none — one document | none unique; no TTL | `memory-only` |
+| `gateway_usage_trials` | `pkg/llmgateway/usage` | `Trial` | none — the platform's | none unique; no TTL, each count removes those past 25 months | `memory-only` |
 
 ## Related
 
 - [ADR-196](../adr/196-the-llm-gateway-reserves-the-most-a-call-can-cost-before-it-leaves.md) — why a call holds its bound, and the order of the writes.
-- [llm-gateway.md](../agents/backends/llm-gateway.md) — what must stay true when this code changes, and how to prove it; [its administration](../agents/backends/llm-gateway-administration.md).
+- [llm-gateway.md](../agents/backends/llm-gateway.md) — what must stay true when this code changes, and how to prove it; [its administration](../agents/backends/llm-gateway-administration.md), [what was used](../agents/backends/llm-gateway-usage.md).
 
 ## Sources
 
-- [ledger.go](../../pkg/llmgateway/ledger/ledger.go) · [types.go](../../pkg/llmgateway/ledger/types.go) · [windows.go](../../pkg/llmgateway/ledger/windows.go) · [sweep.go](../../pkg/llmgateway/ledger/sweep.go) · [mongo.go](../../pkg/llmgateway/ledger/mongo.go) · [zone.go](../../pkg/llmgateway/ledger/zone.go)
+- [ledger.go](../../pkg/llmgateway/ledger/ledger.go) · [types.go](../../pkg/llmgateway/ledger/types.go) · [windows.go](../../pkg/llmgateway/ledger/windows.go) · [sweep.go](../../pkg/llmgateway/ledger/sweep.go) · [mongo.go](../../pkg/llmgateway/ledger/mongo.go) · [zone.go](../../pkg/llmgateway/ledger/zone.go) · [usage.go](../../pkg/llmgateway/usage/usage.go) · [mongo.go](../../pkg/llmgateway/usage/mongo.go)

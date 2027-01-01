@@ -112,6 +112,12 @@ type Ledger struct {
 	pruned time.Time
 }
 
+// Kept is how long the record of a call outlives its admission.
+func (l *Ledger) Kept() time.Duration { return l.opt.RecordsKept }
+
+// Zone is where the days of the budgets begin.
+func (l *Ledger) Zone() *time.Location { return l.opt.Location }
+
 // New returns a ledger over store.
 func New(store Store, opt Options) (*Ledger, error) {
 	if opt.Location == nil {

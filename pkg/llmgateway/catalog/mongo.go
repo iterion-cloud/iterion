@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -173,6 +174,20 @@ func (m *Mongo) Keys(ctx context.Context, o Owner, after string, limit int) ([]K
 		}
 	}
 	return findAll[Key](ctx, m, m.keys, filter, limit)
+}
+
+func (m *Mongo) KeysByID(ctx context.Context, ids []string) (map[string]Key, error) {
+	out := map[string]Key{}
+	for chunk := range slices.Chunk(ids, 1000) {
+		found, err := findAll[Key](ctx, m, m.keys, bson.M{"_id": bson.M{"$in": chunk}}, 0)
+		if err != nil {
+			return nil, err
+		}
+		for _, k := range found {
+			out[k.ID] = k
+		}
+	}
+	return out, nil
 }
 
 // findAll returns what matches filter by id, limit at most, or all for zero.

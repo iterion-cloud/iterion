@@ -82,6 +82,12 @@ Give the tool the context and the output the page says for the model. The gatewa
 the most a call may cost before it leaves, so a tool that asks for a longer answer than
 it needs is refused sooner.
 
+## What you used
+
+**What you used**, on the same page, shows the calls of your keys, their tokens and what
+they cost, by key, model or day. It is counted every five minutes, while your budget is
+exact at once. **Download CSV** opens in a spreadsheet.
+
 ## When a call is refused
 
 The answer says why, and most tools show it:
@@ -106,11 +112,18 @@ On the team's page, **LLM gateway**:
 - **New key** issues one for a member, a bot or a service, with limits of its own. For a
   member, prefer that they create it: nobody then has a secret to pass on.
 
+**Usage**, on the same page, says who used what: by person, key, model or day, for this
+month or any days of the last two years, on the screen or as a CSV file. The amounts are
+before tax. When the provider did not say what a call used, it counts the most it could
+cost, and the page says how much of the total that is. An organization and the platform
+have the same page for all of theirs.
+
 The names follow one convention, suggested and never imposed: `team/person/tool` for
 somebody's key, `services/bot/team` or `services/service/team` for the others. Who uses
 a key is recorded apart from its name.
 
 The command line does the same but for what shows a secret:
 `iterion remote gateway member-keys on --team ID` and
-`iterion remote gateway member-limits --team ID --month 50`
+`iterion remote gateway member-limits --team ID --month 50`,
+`iterion remote gateway usage --team ID --by member,model`
 ([reference](cloud-cli.md)).

@@ -15,6 +15,7 @@ exist.
 | `catalog` | Providers, public models, keys, suspensions; read on every call, never cached |
 | `proxy` | The path of a call: `request.go` reads it and bounds it, `gateway.go` admits, sends and settles it, `answer.go` carries the answer, `certify.go` proves a target's bound |
 | `admin` | Who has an access, and the life of a key; judges no right. [Its own page](llm-gateway-administration.md) |
+| `usage` | Who used what, by day, added up from the records beside the calls. [Its own page](llm-gateway-usage.md) |
 | `cmd/iterion-llm-gateway` | `ITERION_LLM_GATEWAY_*`, two ports, the drain |
 
 ## What must stay true of a call

@@ -109,6 +109,11 @@ describe("the silent refresh of an expired access token", () => {
     expect(calls).toEqual(["GET /api/probe", "POST /api/auth/refresh", "GET /api/probe"]);
   });
 
+  it("answered 200: a request for a file is replayed for the file", async () => {
+    stub(200);
+    await expect(apiRequest<string>("/api/probe", undefined, false, "text")).resolves.toBe('{"ok":true}');
+  });
+
   it("is presented once for requests that expire together", async () => {
     const calls = stub(200);
     await Promise.all([apiRequest("/api/probe"), apiRequest("/api/probe"), apiRequest("/api/probe")]);

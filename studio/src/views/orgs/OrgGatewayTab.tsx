@@ -1,15 +1,18 @@
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "wouter";
 
 import { Card } from "@/components/ui/Card";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { InlineBanner } from "@/components/ui/InlineBanner";
+import { Tabs } from "@/components/ui/Tabs";
 import PanelLoading from "@/components/shared/PanelLoading";
 import { BudgetActions } from "@/components/Gateway/BudgetActions";
 import { AboveBanner, BudgetBadge, BudgetLine, BudgetWindows } from "@/components/Gateway/BudgetState";
 import { stopText } from "@/components/Gateway/budget";
 import { Back } from "@/components/Gateway/Back";
 import { ReadFailure } from "@/components/Gateway/ReadFailure";
+import { Usage } from "@/components/Gateway/Usage";
 import { useDrill } from "@/components/Gateway/useDrill";
 import { useGatewayWrite, type GatewayWrite } from "@/components/Gateway/useGatewayWrite";
 import { GATEWAY_QUERY } from "@/api/llmGateway";
@@ -35,6 +38,7 @@ function OrgGateway({ orgID, name }: Props) {
   const drill = useDrill("team");
   const query = useQuery({ queryKey: [GATEWAY_QUERY, "org", orgID], queryFn: () => getOrgGateway(orgID) });
   const list = useGatewayWrite();
+  const [view, setView] = useState<"budgets" | "usage">("budgets");
   if (query.isPending) return <PanelLoading label="Loading the gateway…" />;
   const v = query.data;
   const failure = <ReadFailure what="The gateway of this organization" query={query} />;
@@ -64,6 +68,15 @@ function OrgGateway({ orgID, name }: Props) {
       </div>
       {failure}
       <AboveBanner above={v.above} />
+      <Tabs value={view} onValueChange={setView} items={[{ value: "budgets", label: "Budgets" }, { value: "usage", label: "Usage" }]} />
+      {view === "usage" ? <Card><Usage scope={{ level: "org", id: orgID }} /></Card> : <Budgets v={v} list={list} href={drill.href} />}
+    </div>
+  );
+}
+
+function Budgets({ v, list, href }: { v: GatewayOrg; list: GatewayWrite; href: (team: string) => string }) {
+  return (
+    <>
       {list.failure && (
         <InlineBanner tone="danger" layout="inline" dismissable onDismiss={list.clear}>{list.failure.text}</InlineBanner>
       )}
@@ -86,11 +99,11 @@ function OrgGateway({ orgID, name }: Props) {
           <p className="py-3 text-sm text-fg-muted">This organization has no team.</p>
         ) : (
           <ul className="divide-y divide-border-subtle">
-            {v.teams.map((t) => <TeamRow key={t.team_id} t={t} org={v} list={list} href={drill.href(t.team_id)} />)}
+            {v.teams.map((t) => <TeamRow key={t.team_id} t={t} org={v} list={list} href={href(t.team_id)} />)}
           </ul>
         )}
       </Card>
-    </div>
+    </>
   );
 }
 

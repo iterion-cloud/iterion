@@ -38,6 +38,10 @@ const model = (over: Partial<GatewayModel> = {}): GatewayModel => ({
   images: false, allowance_base: 0, allowance_per_item: 0, input_price: 400_000, cached_price: 40_000, output_price: 900_000, lacks: [], ...over,
 });
 
+const NOTHING = { calls: 0, failed_calls: 0, input_tokens: 0, cached_tokens: 0, output_tokens: 0, amount: 0, estimated_calls: 0, estimated_amount: 0, corrected: 0 };
+// What was used, by what is asked.
+const usage: Record<string, number> = { "/api/gateway/usage?by=org": 3e6, "/api/orgs/o1/gateway/usage?by=team": 2e6, "/api/teams/t2/gateway/usage?by=member": 1e6 };
+
 let platform: Record<string, GatewayPlatform>;
 let catalog: GatewayCatalog;
 let org: GatewayOrg;
@@ -71,6 +75,9 @@ beforeEach(() => {
     if (path === "/api/orgs/o1/gateway") return structuredClone(org);
     if (path === "/api/orgs/o2/gateway") return { ...structuredClone(org), org_id: "o2", teams: [], budget: other };
     if (path === "/api/teams/t2/gateway/keys") return { keys: [] };
+    if (path.includes("/usage?")) {
+      return { from: "2026-12-01", to: "2026-12-31", today: "2026-12-31", zone: "UTC", by: [], counted_at: "2026-12-31T12:00:00Z", more: 0, lines: [], total: { ...NOTHING, amount: usage[path] ?? -1 } };
+    }
     if (path === "/api/teams/t2/gateway") {
       return { team_id: "t2", org_id: "o1", above: org.above, member_keys: true, budget: budget(6, 20e6), member_limits: {}, members: [], offered_models: ["deep"], callable_models: [] };
     }
@@ -87,11 +94,14 @@ const show = (what: ReactElement = <GatewayConsole />) =>
   render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>{what}</QueryClientProvider>);
 const press = async (name: string) => fireEvent.click(await screen.findByRole("button", { name }));
 const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+const tab = async (name: string) => {
+  const it = await screen.findByRole("tab", { name });
+  fireEvent.mouseDown(it);
+  fireEvent.click(it);
+};
 const models = async () => {
   show();
-  const tab = await screen.findByRole("tab", { name: "Models and providers" });
-  fireEvent.mouseDown(tab);
-  fireEvent.click(tab);
+  await tab("Models and providers");
 };
 // The question a click asks, and its answer.
 const answer = async (name: string) => fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name }));
@@ -341,6 +351,42 @@ describe("who has the gateway's role alone", () => {
     fireEvent.click(await screen.findByRole("link", { name: "The whole gateway" }));
     await screen.findByRole("heading", { name: "Budget of the whole gateway" });
     expect(window.location.search).toBe("");
+  });
+});
+
+describe("what was used", () => {
+  it("is shown at each level, for this level", async () => {
+    show();
+    await tab("Usage");
+    await screen.findByRole("group", { name: "Spent €3.00" });
+    expect(screen.queryByRole("heading", { name: "Budget of the whole gateway" })).toBeNull();
+    await tab("Budgets");
+    fireEvent.click(await screen.findByRole("link", { name: "Fabrique" }));
+    await tab("Usage");
+    await screen.findByRole("group", { name: "Spent €2.00" });
+    await tab("Budgets");
+    fireEvent.click(await screen.findByRole("link", { name: "Data" }));
+    await tab("Usage");
+    await screen.findByRole("group", { name: "Spent €1.00" });
+    await tab("Budgets and keys");
+    await screen.findByRole("heading", { name: "Budget of the team" });
+  });
+});
+
+describe("a model that is suspended", () => {
+  it("is said beside the budgets, and leads to the models", async () => {
+    const at = { suspended_at: "2026-12-30T10:00:00Z", suspended_by: "a1", suspended_times: 1 };
+    catalog.models = [model({ enabled: true, ...at }), model({ name: "wide", enabled: true, ...at }), model({ name: "off", ...at }), model({ name: "well", enabled: true })];
+    show();
+    await screen.findByText(/^deep, wide are suspended, whatever the budgets have left/);
+    await press("See the models");
+    await screen.findByText("well");
+    expect(screen.queryByText(/whatever the budgets have left/)).toBeNull();
+    cleanup();
+    catalog.models = [model({ enabled: true })];
+    show();
+    await screen.findByRole("heading", { name: "Budget of the whole gateway" });
+    expect(screen.queryByText(/suspended/)).toBeNull();
   });
 });
 

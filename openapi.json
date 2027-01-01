@@ -4069,6 +4069,219 @@
         ],
         "type": "object"
       },
+      "GatewayUsageLine": {
+        "properties": {
+          "amount": {
+            "type": "integer"
+          },
+          "bot": {
+            "type": "string"
+          },
+          "cached_tokens": {
+            "type": "integer"
+          },
+          "calls": {
+            "type": "integer"
+          },
+          "corrected": {
+            "type": "integer"
+          },
+          "day": {
+            "type": "string"
+          },
+          "estimated_amount": {
+            "type": "integer"
+          },
+          "estimated_calls": {
+            "type": "integer"
+          },
+          "failed_calls": {
+            "type": "integer"
+          },
+          "input_tokens": {
+            "type": "integer"
+          },
+          "key_id": {
+            "type": "string"
+          },
+          "key_last4": {
+            "type": "string"
+          },
+          "key_name": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "org_name": {
+            "type": "string"
+          },
+          "output_tokens": {
+            "type": "integer"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "team_id": {
+            "type": "string"
+          },
+          "team_name": {
+            "type": "string"
+          },
+          "user_id": {
+            "type": "string"
+          },
+          "user_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "calls",
+          "failed_calls",
+          "input_tokens",
+          "cached_tokens",
+          "output_tokens",
+          "amount",
+          "estimated_calls",
+          "estimated_amount",
+          "corrected"
+        ],
+        "type": "object"
+      },
+      "GatewayUsageSums": {
+        "properties": {
+          "amount": {
+            "type": "integer"
+          },
+          "cached_tokens": {
+            "type": "integer"
+          },
+          "calls": {
+            "type": "integer"
+          },
+          "corrected": {
+            "type": "integer"
+          },
+          "estimated_amount": {
+            "type": "integer"
+          },
+          "estimated_calls": {
+            "type": "integer"
+          },
+          "failed_calls": {
+            "type": "integer"
+          },
+          "input_tokens": {
+            "type": "integer"
+          },
+          "output_tokens": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "calls",
+          "failed_calls",
+          "input_tokens",
+          "cached_tokens",
+          "output_tokens",
+          "amount",
+          "estimated_calls",
+          "estimated_amount",
+          "corrected"
+        ],
+        "type": "object"
+      },
+      "GatewayUsageTrial": {
+        "properties": {
+          "amount": {
+            "type": "integer"
+          },
+          "calls": {
+            "type": "integer"
+          },
+          "day": {
+            "type": "string"
+          },
+          "ended": {
+            "type": "boolean"
+          },
+          "model": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "day",
+          "model",
+          "calls",
+          "amount",
+          "ended"
+        ],
+        "type": "object"
+      },
+      "GatewayUsageView": {
+        "properties": {
+          "by": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "certifications": {
+            "items": {
+              "$ref": "#/components/schemas/GatewayUsageTrial"
+            },
+            "type": "array"
+          },
+          "counted_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "from": {
+            "type": "string"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/GatewayUsageLine"
+            },
+            "type": "array"
+          },
+          "more": {
+            "type": "integer"
+          },
+          "team_id": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          },
+          "today": {
+            "type": "string"
+          },
+          "total": {
+            "$ref": "#/components/schemas/GatewayUsageSums"
+          },
+          "zone": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "today",
+          "zone",
+          "by",
+          "total",
+          "lines",
+          "more"
+        ],
+        "type": "object"
+      },
       "GatewayWindowView": {
         "properties": {
           "available": {
@@ -19292,6 +19505,84 @@
         ]
       }
     },
+    "/api/gateway/usage": {
+      "get": {
+        "description": "A super-admin, or an administrator of the LLM gateway for the whole platform. What was used, by day: the calls that ended by counted_at, told apart by ?by=, the 1,000 dearest lines, and the total of all of them. The budgets do not read it. Amounts are whole micro-euros before tax. It also has the certifications, which no budget counts.",
+        "operationId": "getGatewayUsage",
+        "parameters": [
+          {
+            "description": "The first day, such as 2026-12-01, in the time zone of the budgets. Without from and to, this month.",
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The last day, included: 366 days at most.",
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "What tells the lines apart, separated by commas: day, org, team, member, key, model, provider. Without it, the total alone.",
+            "in": "query",
+            "name": "by",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "json, or csv: a file of 50,000 lines at most.",
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayUsageView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "gateway_invalid: no retry makes the request right"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed"
+          },
+          "404": {
+            "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
+          },
+          "409": {
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
+          },
+          "503": {
+            "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
+          }
+        },
+        "summary": "GET /api/gateway/usage",
+        "tags": [
+          "gateway"
+        ]
+      }
+    },
     "/api/legal/{slug}": {
       "get": {
         "description": "Public. One of the operator's legal documents (mentions-legales, confidentialite, cgu, accessibilite) as markdown, with the contact address and the accessibility declaration. 404 for a slug that names no document or one this deployment did not configure; /api/server/info lists the configured ones.",
@@ -19784,6 +20075,93 @@
           }
         },
         "summary": "GET /api/me/gateway",
+        "tags": [
+          "me"
+        ]
+      }
+    },
+    "/api/me/gateway/usage": {
+      "get": {
+        "description": "What the caller used in one of their teams, with their own keys. What was used, by day: the calls that ended by counted_at, told apart by ?by=, the 1,000 dearest lines, and the total of all of them. The budgets do not read it. Amounts are whole micro-euros before tax.",
+        "operationId": "getMeGatewayUsage",
+        "parameters": [
+          {
+            "description": "One of the caller's teams, required.",
+            "in": "query",
+            "name": "team_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The first day, such as 2026-12-01, in the time zone of the budgets. Without from and to, this month.",
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The last day, included: 366 days at most.",
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "What tells the lines apart, separated by commas: day, org, team, member, key, model, provider. Without it, the total alone.",
+            "in": "query",
+            "name": "by",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "json, or csv: a file of 50,000 lines at most.",
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayUsageView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "gateway_invalid: no retry makes the request right"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed"
+          },
+          "404": {
+            "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
+          },
+          "409": {
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
+          },
+          "503": {
+            "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
+          }
+        },
+        "summary": "GET /api/me/gateway/usage",
         "tags": [
           "me"
         ]
@@ -22069,6 +22447,94 @@
           "orgs"
         ]
       }
+    },
+    "/api/orgs/{id}/gateway/usage": {
+      "get": {
+        "description": "An administrator of the organization, or of the LLM gateway for it. What was used, by day: the calls that ended by counted_at, told apart by ?by=, the 1,000 dearest lines, and the total of all of them. The budgets do not read it. Amounts are whole micro-euros before tax. A token that is bound to a team reads this team's part, and team_id says so.",
+        "operationId": "getOrgsByIdGatewayUsage",
+        "parameters": [
+          {
+            "description": "The first day, such as 2026-12-01, in the time zone of the budgets. Without from and to, this month.",
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The last day, included: 366 days at most.",
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "What tells the lines apart, separated by commas: day, org, team, member, key, model, provider. Without it, the total alone.",
+            "in": "query",
+            "name": "by",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "json, or csv: a file of 50,000 lines at most.",
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayUsageView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "gateway_invalid: no retry makes the request right"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed"
+          },
+          "404": {
+            "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
+          },
+          "409": {
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
+          },
+          "503": {
+            "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
+          }
+        },
+        "summary": "GET /api/orgs/{id}/gateway/usage",
+        "tags": [
+          "orgs"
+        ]
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
     },
     "/api/orgs/{id}/invitations": {
       "get": {
@@ -29609,6 +30075,94 @@
           "teams"
         ]
       }
+    },
+    "/api/teams/{id}/gateway/usage": {
+      "get": {
+        "description": "An administrator of the team or of its organization, or of the LLM gateway for it. What was used, by day: the calls that ended by counted_at, told apart by ?by=, the 1,000 dearest lines, and the total of all of them. The budgets do not read it. Amounts are whole micro-euros before tax. What the team used in another organization, before it moved, is that one's to read.",
+        "operationId": "getTeamsByIdGatewayUsage",
+        "parameters": [
+          {
+            "description": "The first day, such as 2026-12-01, in the time zone of the budgets. Without from and to, this month.",
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The last day, included: 366 days at most.",
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "What tells the lines apart, separated by commas: day, org, team, member, key, model, provider. Without it, the total alone.",
+            "in": "query",
+            "name": "by",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "json, or csv: a file of 50,000 lines at most.",
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayUsageView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "gateway_invalid: no retry makes the request right"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "gateway_admin_required: the caller does not decide at this level; gateway_member_keys_off: the team does not let its members issue keys; step_up_required (the stepUpResponse shape): a further proof is needed"
+          },
+          "404": {
+            "description": "gateway_not_configured, or not_found: what belongs to another organization or team does not exist for the caller"
+          },
+          "409": {
+            "description": "gateway_conflict: it changed since the revision the request carries. gateway_window_over, gateway_not_active, gateway_not_open, gateway_member_closed, gateway_key_revoked, gateway_key_disabled, gateway_model_on, gateway_model_narrower, gateway_model_not_ready, gateway_certifying, gateway_certification_dearer: see error_code"
+          },
+          "503": {
+            "description": "llm_gateway_unavailable: the gateway's database did not answer, and a write may have been made"
+          }
+        },
+        "summary": "GET /api/teams/{id}/gateway/usage",
+        "tags": [
+          "teams"
+        ]
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
     },
     "/api/teams/{id}/intakes": {
       "get": {

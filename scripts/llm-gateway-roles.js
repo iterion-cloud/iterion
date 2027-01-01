@@ -39,6 +39,10 @@ const roles = {
     on("gateway_suspensions", "find", "remove"),
     on("gateway_certifications", "find", "insert", "update"),
     on("gateway_rate", "find", "insert", "update"),
+    // It adds up the calls by day, from the records of gateway_attempts.
+    on("gateway_usage", "find", "insert", "update", "remove", "createIndex"),
+    on("gateway_usage_counts", "find", "insert", "update"),
+    on("gateway_usage_trials", "find", "insert", "update", "remove"),
   ],
 };
 

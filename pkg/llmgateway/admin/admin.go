@@ -25,6 +25,7 @@ import (
 
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/catalog"
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/ledger"
+	"github.com/iterion-cloud/iterion/pkg/llmgateway/usage"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/pricefeed"
 	"github.com/iterion-cloud/iterion/pkg/secure/seal"
@@ -78,6 +79,8 @@ type Admin struct {
 	Directory Directory
 	// Books is the ledger over Ledger, for what needs its protocol.
 	Books *ledger.Ledger
+	// Usage adds up the calls of Ledger by day.
+	Usage usage.Store
 	// Installation is iterion's, told each time the whole gateway opens.
 	Installation Installation
 	// Feeds are iterion's price feeds, told of each model that is on.

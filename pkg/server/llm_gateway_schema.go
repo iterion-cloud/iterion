@@ -53,6 +53,23 @@ func llmGatewaySchemas() map[string]routeOp {
 		"GET /api/me/gateway": {response: gatewayadmin.GatewayMyView{}, errors: errors, query: append([]queryParam{{name: "team_id", description: "This team alone; the one of after, for its next page.", schemaType: "string"}}, after...),
 			description: "What the caller may still spend in each of their teams the gateway is open to, or in ?team_id= alone, and their own keys, a page at a time." + amounts},
 	}
+	days := []queryParam{
+		{name: "from", description: "The first day, such as 2026-12-01, in the time zone of the budgets. Without from and to, this month.", schemaType: "string"},
+		{name: "to", description: "The last day, included: 366 days at most.", schemaType: "string"},
+		{name: "by", description: "What tells the lines apart, separated by commas: day, org, team, member, key, model, provider. Without it, the total alone.", schemaType: "string"},
+		{name: "format", description: "json, or csv: a file of 50,000 lines at most.", schemaType: "string"},
+	}
+	const counted = " What was used, by day: the calls that ended by counted_at, told apart by ?by=, the 1,000 dearest lines, and the total of all of them. The budgets do not read it." + amounts
+	maps.Copy(out, map[string]routeOp{
+		"GET /api/gateway/usage": {response: gatewayadmin.GatewayUsageView{}, errors: errors, query: days,
+			description: platform + counted + " It also has the certifications, which no budget counts."},
+		"GET /api/orgs/{id}/gateway/usage": {response: gatewayadmin.GatewayUsageView{}, errors: errors, query: days,
+			description: org + counted + " A token that is bound to a team reads this team's part, and team_id says so."},
+		"GET /api/teams/{id}/gateway/usage": {response: gatewayadmin.GatewayUsageView{}, errors: errors, query: days,
+			description: team + counted + " What the team used in another organization, before it moved, is that one's to read."},
+		"GET /api/me/gateway/usage": {response: gatewayadmin.GatewayUsageView{}, errors: errors, query: append([]queryParam{{name: "team_id", description: "One of the caller's teams, required.", schemaType: "string"}}, days...),
+			description: "What the caller used in one of their teams, with their own keys." + counted},
+	})
 	const (
 		shelf  = " Answers with the whole catalog as it is then."
 		prices = " Prices are whole micro-euros before tax per million tokens."

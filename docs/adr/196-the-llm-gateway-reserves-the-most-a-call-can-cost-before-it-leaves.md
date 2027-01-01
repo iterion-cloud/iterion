@@ -411,6 +411,44 @@ Set aside:
 - **A provider account per organization**, billed to it. Not built, and nothing
   here prevents it: a connection would name the organization it serves.
 
+### What was used
+
+The records of the calls answer "who used what", for 90 days and one call at a time.
+The platform, an organization, a team and a member each read the days of theirs: the
+calls, their tokens and what they cost, by person, key, model or day.
+
+- **Added up beside the path of a call.** A call writes nothing more, and the budgets
+  read nothing of it. Every five minutes, the one replica of iterion that reconciles
+  the gateway has its database add the closed records up by day, into one row for each
+  key, model and provider, with the organization, the team and the member the call
+  counted against then. The index of the sweep finds the records of a day, since a
+  closed one is due 90 days after its call.
+- **Counted again whole, a day at a time.** It writes the rows of today and of the days
+  from three before the last count over what they were. A count that stops, runs twice or
+  is late loses nothing: the next one goes on from the last day that ended, or from the
+  oldest call that is still under way. A cost learned after the end of a call comes in. A day
+  whose records begin to go is never counted again. A report read during a count may have
+  some rows of before and some of after: each is true, and the total is always the one of
+  its lines.
+- **The day of the budget.** A call counts in the day that its own record names, so the
+  total of a day is what the budgets counted in it, whatever the time zone and the hour
+  that changes.
+- **Not the authority.** A limit is judged on the holders alone. The report says when it
+  was counted, which part of it is estimated, and what was learned too late.
+- **Kept 25 months**, to compare with an invoice that comes late, and by ids only: a
+  name is read when the report is, and goes with what it named. A purged organization
+  leaves its rows, which the total of the platform needs. An organization that a team left
+  still reads what the team spent in it, by ids alone.
+
+The certifications cost money too, in no budget. Each one's cost is kept, and the
+platform's report has it beside the total: without it, the comparison with the invoice
+would never fall right.
+
+Set aside: a sum kept up to date by each call, which adds a write to the path everybody
+waits for and is wrong for good after one that is lost; reading the records at each
+question, which costs a second for a hundred thousand of them and forgets after 90 days;
+an analytical database, one more service for a few thousand rows a day.
+
 ### The interface
 
 The studio gains one **Gateway** entry per role: the platform console (budget,
@@ -566,6 +604,18 @@ for each item), a team's key and an iterion run. Then:
   before the gateway started. The backup guide says what else to do.
 
 The provider's bill has not been compared: the pilot does it.
+
+**What was used**, on one MongoDB 8.0 node that writes to the disk of a loaded
+workstation: a million calls over 89 days, of 200 people with 3 keys and 2 models each,
+which make 62,000 rows and 35 MB with their indexes.
+
+| What | Time |
+|---|---|
+| The first count, of every day | 36 s |
+| The one of every five minutes, 45,000 calls | 2 to 5 s |
+| A month of the platform, by model or by key | 50 to 120 ms |
+| Three months of it, by key, day and model: 62,000 lines | 2 to 3 s |
+| A month of a team, by key | 9 ms |
 
 ## Consequences
 

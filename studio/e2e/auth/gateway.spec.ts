@@ -161,3 +161,42 @@ test("a super-admin bounds the gateway, and what stops an organization is said t
   await other.getByText("No model can be called yet", { exact: false }).waitFor();
   await other.close();
 });
+
+test("who used the gateway is read at each level, on a phone too, and opens in a spreadsheet", async ({ server, page, browser }) => {
+  const team = await server.command("gateway");
+  await server.command("used");
+  await login(page, server);
+  await page.goto(`${server.origin}/studio/teams/${team}?tab=gateway`);
+  await page.getByRole("tab", { name: "Usage" }).click();
+  await page.getByLabel("Period").selectOption("week");
+  await page.getByLabel("Group by").selectOption("key");
+  const key = page.getByRole("row").filter({ hasText: "team/member/opencode" });
+  await key.getByText("€15.00", { exact: true }).locator("visible=true").waitFor();
+  await page.getByText("€0.50 is estimated", { exact: false }).waitFor();
+  await fits(page);
+
+  const saving = page.waitForEvent("download");
+  await button(page, "Download CSV").click();
+  const file = await (await saving).createReadStream();
+  let text = "";
+  for await (const part of file) text += part;
+  expect(text.split("\n")[0]).toBe("organization_id,organization,team_id,team,person_id,person,key_id,key,bot,calls,failed_calls,input_tokens,cached_tokens,output_tokens,euros_before_tax,estimated_calls,estimated_euros,corrected_euros");
+  expect(text).toMatch(/,team\/member\/opencode,,3,0,30,12,6,15\.000000,0,0\.000000,0\.000000\n/);
+  expect(text).not.toContain("@");
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await key.getByText("€15.00", { exact: true }).locator("visible=true").waitFor();
+  await fits(page);
+  await page.goto(server.origin + "/studio/account?tab=gateway");
+  await button(page, "Show").click();
+  await page.getByRole("group", { name: /^Spent €/ }).waitFor();
+  await expect(page.getByRole("table").getByText("services/revi", { exact: false })).toHaveCount(0);
+  await fits(page);
+
+  const other = await independentPage(browser, server);
+  await login(other, server, "manager");
+  await other.goto(server.origin + "/studio/admin/gateway");
+  await other.getByRole("tab", { name: "Usage" }).click();
+  await other.getByText("Certifying mistral/deep:v4 cost about €1.21 more", { exact: false }).waitFor();
+  await other.close();
+});

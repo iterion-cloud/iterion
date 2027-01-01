@@ -403,6 +403,12 @@ func testKeys(t *testing.T, s Store) {
 			t.Errorf("%+v after %q, %d at most: %s, want %s", c.owner, c.after, c.limit, got, c.want)
 		}
 	}
+	if found, err := s.KeysByID(ctx, []string{"k5", "k1", "none", "k1"}); err != nil || len(found) != 2 || found["k1"].Member != "u1" || found["k5"].Org != "o2" {
+		t.Errorf("by id: %+v, %v", found, err)
+	}
+	if found, err := s.KeysByID(ctx, nil); err != nil || len(found) != 0 {
+		t.Errorf("by no id: %+v, %v", found, err)
+	}
 	if err := s.DropKeys(ctx, ""); err == nil {
 		t.Error("the keys of no organization were dropped")
 	}

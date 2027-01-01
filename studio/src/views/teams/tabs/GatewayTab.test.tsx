@@ -63,6 +63,10 @@ beforeEach(() => {
     }
     // A copy, as from the network: the page compares what it reads with what it had.
     if (path === "/api/teams/t/gateway") return structuredClone(team);
+    if (path === "/api/me/gateway/usage?by=key&team_id=t") {
+      const none = { calls: 0, failed_calls: 0, input_tokens: 0, cached_tokens: 0, output_tokens: 0, estimated_calls: 0, estimated_amount: 0, corrected: 0 };
+      return { from: "2026-12-01", to: "2026-12-31", today: "2026-12-31", zone: "UTC", by: [], counted_at: "2026-12-31T12:00:00Z", more: 0, lines: [], total: { ...none, amount: 4e6 } };
+    }
     if (path.startsWith("/api/me/gateway")) {
       return { base_url: team.base_url, teams: [{ ...team, name: "Team", budget: team.members[0]?.budget, keys: pages[""]?.keys }] };
     }
@@ -641,6 +645,14 @@ describe("the page of a member", () => {
     show(<GatewayPanel />);
     await screen.findByText(said);
     expect(screen.queryByText(/spent this month/)).toBeNull();
+  });
+
+  it("shows what they used themselves once they ask", async () => {
+    show(<GatewayPanel />);
+    await press("Show");
+    await screen.findByRole("group", { name: "Spent €4.00" });
+    await press("Hide");
+    expect(screen.queryByRole("group", { name: "Spent €4.00" })).toBeNull();
   });
 
   it("offers a key only where the team lets them, and no budget to change", async () => {

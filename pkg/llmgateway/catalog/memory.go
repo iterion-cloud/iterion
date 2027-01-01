@@ -224,6 +224,15 @@ func (m *Memory) Keys(_ context.Context, o Owner, after string, limit int) ([]Ke
 	return list(m, m.keys, after, limit, o.has)
 }
 
+func (m *Memory) KeysByID(_ context.Context, ids []string) (map[string]Key, error) {
+	found, err := list(m, m.keys, "", 0, func(k Key) bool { return slices.Contains(ids, k.ID) })
+	out := map[string]Key{}
+	for _, k := range found {
+		out[k.ID] = k
+	}
+	return out, err
+}
+
 func (m *Memory) DropKeys(_ context.Context, org string) error {
 	if err := checkShape("key org", org, idShape); err != nil {
 		return err

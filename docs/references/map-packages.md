@@ -308,6 +308,7 @@ One row per package of this module, excluding vendored and generated trees. The 
 | `pkg/llmgateway/catalog` | what the LLM gateway knows before a call: the providers it may call, the public models it serves and the keys it issued (ADR-196, decisions 2, 4, 9… | `Reader`, `Store` |
 | `pkg/llmgateway/ledger` | counts what LLM calls cost, before and after they leave (ADR-196). | `Store` |
 | `pkg/llmgateway/proxy` | the LLM gateway's data path: it reads a chat completion strictly, holds the most it can cost on every budget it counts against, sends it to the… | — |
+| `pkg/llmgateway/usage` | says who used the LLM gateway, day by day: how many calls, how many tokens, for how much (ADR-196, "What was used"). | `Store` |
 | `pkg/llmroute` | the adaptive-routing contract (ADR-121): the multi-level policy that picks which (harness, credential) pair a run may occupy. | — |
 | `pkg/log` | provides a leveled logger with emoji-rich console output for the iterion workflow engine. | — |
 | `pkg/mail` | iterion's minimal transactional mailer: stdlib SMTP (explicit STARTTLS) + embedded templates for the two flows that need email — invitations and… | `Mailer` |

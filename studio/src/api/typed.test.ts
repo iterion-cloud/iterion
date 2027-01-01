@@ -4,7 +4,7 @@
 // params. A value the client cannot place is refused, never dropped.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { apiDelete, apiGet } from "./typed";
+import { apiDelete, apiGet, apiGetText } from "./typed";
 
 let sent: string[] = [];
 
@@ -49,6 +49,20 @@ describe("typed client — query channel", () => {
       query: { connector: undefined },
     });
     expect(sent).toEqual(["/api/teams/t1/connections"]);
+  });
+
+  it("reads a file as its text, once the session is renewed too", async () => {
+    const answers = [
+      new Response("day,calls\n2026-12-31,2\n", { status: 200, headers: { "Content-Type": "text/csv" } }),
+      new Response(JSON.stringify({ error: "token expired" }), { status: 401 }),
+      new Response(JSON.stringify({ user: { id: "u1" } }), { status: 200 }),
+      new Response("7\n", { status: 200 }),
+    ];
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => { sent.push(String(input)); return answers.shift(); }));
+    const file = () => apiGetText("/api/gateway/usage", { query: { by: "day", format: "csv" } });
+    expect(await file()).toBe("day,calls\n2026-12-31,2\n");
+    expect(await file()).toBe("7\n"); // text, though it reads as JSON
+    expect(sent.filter((url) => url === "/api/gateway/usage?by=day&format=csv")).toHaveLength(3);
   });
 
   it("serialises numbers as the operation declares them", async () => {

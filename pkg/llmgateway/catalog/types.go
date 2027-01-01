@@ -222,9 +222,10 @@ type Certification struct {
 	Rev   int64  `bson:"rev"`
 	// Token names this run: a process that finds another one lost its lease.
 	Token string `bson:"token"`
-	// Digest is the target it runs on.
-	Digest string `bson:"digest"`
-	State  string `bson:"state"`
+	// Digest is the target it runs on, at Provider.
+	Digest   string `bson:"digest"`
+	Provider string `bson:"provider"`
+	State    string `bson:"state"`
 	// Lease is until when a run holds, unless it says so again.
 	Lease time.Time `bson:"lease"`
 	// Done of Calls were made, and cost Spent. Most is what they may cost.
@@ -285,6 +286,8 @@ type Store interface {
 	// Keys returns the keys of o whose id follows after, in order, limit at
 	// most, all for zero.
 	Keys(ctx context.Context, o Owner, after string, limit int) ([]Key, error)
+	// KeysByID returns the keys among ids that exist, revoked or not.
+	KeysByID(ctx context.Context, ids []string) (map[string]Key, error)
 	// DropKeys deletes the keys of an organization that is gone.
 	DropKeys(ctx context.Context, org string) error
 	// Providers and Suspensions return them all, by id.

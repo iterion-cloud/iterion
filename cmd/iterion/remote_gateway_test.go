@@ -89,6 +89,8 @@ func (g *gatewayInstance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			mine.Keys, mine.Next = []gatewayadmin.GatewayKeyView{key(2)}, ""
 		}
 		answer(gatewayadmin.GatewayMyView{Teams: []gatewayadmin.GatewayMyTeamView{mine}})
+	case "/api/gateway/usage", "/api/orgs/o1/gateway/usage", "/api/teams/t1/gateway/usage", "/api/me/gateway/usage":
+		g.usage(w, r)
 	default:
 		g.Errorf("unexpected GET %s", r.URL)
 	}

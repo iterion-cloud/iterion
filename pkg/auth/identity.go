@@ -95,10 +95,17 @@ type Identity struct {
 // (D19), and this predicate is the one named place a future team-level
 // opt-in shield inserts for it.
 func (i Identity) PinRefusesTeam(teamID string) bool {
-	if i.TeamPin == "" || i.IsSuperAdmin {
-		return false
+	only := i.OnlyTeam()
+	return only != "" && teamID != only
+}
+
+// OnlyTeam is the one team that PinRefusesTeam lets through, empty when it refuses
+// none: what an answer about several teams is narrowed to.
+func (i Identity) OnlyTeam() string {
+	if i.IsSuperAdmin {
+		return ""
 	}
-	return teamID != i.TeamPin
+	return i.TeamPin
 }
 
 // PinRefusesOrg is PinRefusesTeam's twin for an org-addressed check: a

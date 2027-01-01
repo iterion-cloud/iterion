@@ -17,6 +17,7 @@ import (
 	gatewayadmin "github.com/iterion-cloud/iterion/pkg/llmgateway/admin"
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/catalog"
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/ledger"
+	"github.com/iterion-cloud/iterion/pkg/llmgateway/usage"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/platformcfg"
 	"github.com/iterion-cloud/iterion/pkg/pricefeed"
@@ -130,6 +131,7 @@ func (f *gatewayFixture) fresh() {
 		f.ok(f.books.Configure(ctx, h, 0, ledger.Settings{Limits: map[ledger.Period]ledger.Micros{ledger.Month: 1e6}}))
 	}
 	f.ok(stockGateway(ctx, f.gateway, false))
+	f.gateway.Usage = usage.NewMemory(f.books, f.gateway.Books.Kept(), time.UTC)
 }
 
 // stockGateway gives a gateway one provider and one model, which passed its
@@ -259,6 +261,9 @@ var gatewayRoutes = map[string]gatewayRoute{
 	"PUT /api/teams/{id}/gateway/members/{user_id}/top-up":   {level: "team", body: `{"rev":1,"period":"month","window":"@","amount":5}`},
 	"POST /api/teams/{id}/gateway/members/{user_id}/reopen":  {level: "team", body: `{"rev":1}`},
 	"GET /api/teams/{id}/gateway/keys":                       {level: "team"},
+	"GET /api/gateway/usage":                                 {level: "platform"},
+	"GET /api/orgs/{id}/gateway/usage":                       {level: "org"},
+	"GET /api/teams/{id}/gateway/usage":                      {level: "team"},
 	"POST /api/teams/{id}/gateway/keys":                      {level: "team", body: `{"request":"r2","name":"n","limits":{"day":5}}`, mints: true},
 	"PATCH /api/teams/{id}/gateway/keys/{key_id}":            {level: "team", body: `{"rev":1,"name":"n"}`},
 	"PUT /api/teams/{id}/gateway/keys/{key_id}/limits":       {level: "team", body: `{"rev":1,"limits":{"day":5}}`},
@@ -286,7 +291,7 @@ func TestTheGatewayIsAdministeredByWhoDecidesAtEachLevel(t *testing.T) {
 	gatewayScenario(t, func(f *gatewayFixture) {
 		mounted := map[string]bool{}
 		for _, r := range f.a.mux.Routes() {
-			if key := r.Method + " " + r.Pattern; strings.Contains(r.Pattern, "/gateway") && !strings.Contains(r.Pattern, "/llm/") && key != "GET /api/me/gateway" {
+			if key := r.Method + " " + r.Pattern; strings.Contains(r.Pattern, "/gateway") && !strings.Contains(r.Pattern, "/llm/") && !strings.HasPrefix(r.Pattern, "/api/me/") {
 				mounted[key] = true
 				if _, tried := gatewayRoutes[key]; !tried {
 					t.Errorf("%s is not in the suite: say who decides there", key)

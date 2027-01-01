@@ -390,6 +390,7 @@ GET /api/admin/fleet
 GET /api/admin/forge/oauth-apps
 GET /api/gateway
 GET /api/gateway/catalog
+GET /api/gateway/usage
 GET /api/admin/llm/api-keys
 GET /api/admin/llm/gateway-alive-runs
 GET /api/admin/llm/oauth/connections
@@ -514,6 +515,7 @@ GET /api/me/agora/devices
 GET /api/me/api-keys
 GET /api/me/devices
 GET /api/me/gateway
+GET /api/me/gateway/usage
 GET /api/me/github-orgs
 GET /api/me/maintenance
 GET /api/me/mfa
@@ -538,6 +540,7 @@ GET /api/orgs/{id}/api-keys
 GET /api/orgs/{id}/audit
 GET /api/orgs/{id}/credential-audience
 GET /api/orgs/{id}/gateway
+GET /api/orgs/{id}/gateway/usage
 GET /api/orgs/{id}/invitations
 GET /api/orgs/{id}/members
 GET /api/orgs/{id}/mfa/policy
@@ -637,6 +640,7 @@ GET /api/teams/{id}/forge/repo-bots/preview
 GET /api/teams/{id}/forge/repos
 GET /api/teams/{id}/gateway
 GET /api/teams/{id}/gateway/keys
+GET /api/teams/{id}/gateway/usage
 GET /api/teams/{id}/intakes
 GET /api/teams/{id}/intakes/{sub}
 GET /api/teams/{id}/invitations

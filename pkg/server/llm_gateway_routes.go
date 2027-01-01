@@ -15,6 +15,7 @@ import (
 	gatewayadmin "github.com/iterion-cloud/iterion/pkg/llmgateway/admin"
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/catalog"
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/ledger"
+	"github.com/iterion-cloud/iterion/pkg/llmgateway/usage"
 )
 
 // registerLLMGatewayRoutes mounts the administration of the LLM gateway (ADR-196).
@@ -60,6 +61,7 @@ func (s *Server) registerLLMGatewayRoutes() {
 
 	s.mux.Handle("GET /api/me/gateway", s.requireAuth(http.HandlerFunc(s.handleGetMyGateway)))
 	s.registerLLMGatewayCatalogRoutes()
+	s.registerLLMGatewayUsageRoutes()
 }
 
 // gatewayBudget is one budget and who decides on it.
@@ -172,18 +174,20 @@ func (s *Server) gatewayTeam(w http.ResponseWriter, r *http.Request) (*gatewayad
 	return a, b, true
 }
 
-// enterTeamGateway opens the gateway for the administrators of the team of the path.
+// enterTeamGateway opens the gateway for the administrators of the team of the path. They
+// are judged in the organization of the record it returns, which another one may
+// administer a moment later.
 func (s *Server) enterTeamGateway(w http.ResponseWriter, r *http.Request) (*gatewayadmin.Admin, identity.Team, bool) {
-	a := s.enterGateway(w, r, mfa.ScopeForTeam("", r.PathValue("id")))
-	if a == nil {
-		return nil, identity.Team{}, false
+	if s.cfg.LLMGateway == nil {
+		return s.gateway(w, r), identity.Team{}, false
 	}
 	t, err := s.authStore().GetTeam(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.authError(w, r, err)
-		return nil, identity.Team{}, false
+		return nil, t, false
 	}
-	return a, t, true
+	a := s.enterGateway(w, r, mfa.ScopeForTeam(t.OrgID, t.ID))
+	return a, t, a != nil
 }
 
 func (s *Server) gatewayMember(w http.ResponseWriter, r *http.Request) (*gatewayadmin.Admin, gatewayBudget, bool) {
@@ -234,7 +238,7 @@ func (s *Server) gatewayKey(w http.ResponseWriter, r *http.Request, own bool) (*
 func (s *Server) gatewayError(w http.ResponseWriter, r *http.Request, err error) {
 	conflict := func(code, why string) { s.httpErrorCode(w, r, http.StatusConflict, code, "%s", why) }
 	switch {
-	case errors.Is(err, gatewayadmin.ErrInvalid), errors.Is(err, catalog.ErrInvalid):
+	case errors.Is(err, gatewayadmin.ErrInvalid), errors.Is(err, catalog.ErrInvalid), errors.Is(err, usage.ErrQuery):
 		s.httpErrorCode(w, r, http.StatusBadRequest, "gateway_invalid", "%s", err.Error())
 	case errors.Is(err, ledger.ErrConflict), errors.Is(err, catalog.ErrConflict):
 		conflict("gateway_conflict", "it changed since you read it: read it again")

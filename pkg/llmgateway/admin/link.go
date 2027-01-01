@@ -16,6 +16,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/catalog"
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/ledger"
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/proxy"
+	"github.com/iterion-cloud/iterion/pkg/llmgateway/usage"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/pricefeed"
 	"github.com/iterion-cloud/iterion/pkg/secure/seal"
@@ -179,7 +180,11 @@ func open(ctx context.Context, db *mongo.Database, zone *time.Location, private 
 	if err := cat.Prepare(ctx); err != nil {
 		return nil, nil, err
 	}
-	return &Admin{Catalog: cat, Ledger: store, Books: books}, store, nil
+	spent, err := usage.NewMongo(ctx, db, usage.MongoOptions{Kept: books.Kept(), Zone: zone})
+	if err != nil {
+		return nil, nil, err
+	}
+	return &Admin{Catalog: cat, Ledger: store, Books: books, Usage: spent}, store, nil
 }
 
 // Run connects to the gateway, as many times as it takes, and keeps what the
@@ -283,13 +288,19 @@ func (l *Link) PurgeOrg(ctx context.Context, org string, teams []string) error {
 	return a.PurgeOrg(ctx, org, teams)
 }
 
-// Reconcile is Admin.Reconcile, one at a time.
+// Reconcile is Admin.Reconcile, one at a time, beside Admin.Count: a slow one does not
+// keep the other waiting, nor does its failure.
 func (l *Link) Reconcile(ctx context.Context) (Reconciled, error) {
 	a, err := l.reach(ctx)
 	if a == nil {
 		return Reconciled{}, err
 	}
-	return a.Reconcile(ctx, l.seen)
+	var counting sync.WaitGroup
+	var uncounted error
+	counting.Go(func() { uncounted = a.Count(ctx) })
+	done, err := a.Reconcile(ctx, l.seen)
+	counting.Wait()
+	return done, errors.Join(err, uncounted)
 }
 
 // LinkForTest is a Link to the gateway a, connected, at https://llm.example.org.

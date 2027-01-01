@@ -18,9 +18,11 @@ import (
 )
 
 const (
-	colHolders  = "gateway_holders"
-	colAttempts = "gateway_attempts"
-	colProbe    = "gateway_probe"
+	colHolders = "gateway_holders"
+	// ColRecords is the collection of the calls. A closed one is due, to be removed,
+	// Kept after its call was admitted, and the index of state and due finds it.
+	ColRecords = "gateway_attempts"
+	colProbe   = "gateway_probe"
 
 	indexHolding = "holding"
 )
@@ -110,7 +112,7 @@ func NewMongo(ctx context.Context, db *mongo.Database, opt MongoOptions) (*Mongo
 	}
 	m := &Mongo{
 		holders:  acknowledgements(db.Collection(colHolders)),
-		attempts: acknowledgements(db.Collection(colAttempts)),
+		attempts: acknowledgements(db.Collection(ColRecords)),
 		probe:    acknowledgements(db.Collection(colProbe)),
 		db:       db, opt: opt, kick: make(chan struct{}, 1), slots: make(chan struct{}, opt.MaxInFlight),
 		clock: clock{maxSkew: opt.MaxSkew, maxAge: 3*opt.ProbeEvery + 3*opt.AckWithin},

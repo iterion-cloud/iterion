@@ -7,6 +7,7 @@ import { Checkbox } from "@/components/ui/Checkbox";
 import { CopyButton } from "@/components/ui/CopyButton";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { InlineBanner } from "@/components/ui/InlineBanner";
+import { Tabs } from "@/components/ui/Tabs";
 import PanelLoading from "@/components/shared/PanelLoading";
 import { AboveBanner, BudgetBadge, BudgetLine, BudgetWindows } from "@/components/Gateway/BudgetState";
 import { BudgetActions } from "@/components/Gateway/BudgetActions";
@@ -19,6 +20,7 @@ import { KeyPages } from "@/components/Gateway/KeyPages";
 import { limitsText } from "@/components/Gateway/limits";
 import { ReadFailure } from "@/components/Gateway/ReadFailure";
 import { SecretDialog } from "@/components/Gateway/SecretDialog";
+import { Usage } from "@/components/Gateway/Usage";
 import { useGatewayWrite, type GatewayWrite } from "@/components/Gateway/useGatewayWrite";
 import { useConfirm } from "@/hooks/useConfirm";
 import { studioBase } from "@/lib/scope";
@@ -52,11 +54,7 @@ export default function GatewayTab(props: Props) {
 
 function TeamGateway({ teamID, name }: Props) {
   const query = useQuery({ queryKey: [GATEWAY_QUERY, "team", teamID], queryFn: () => getTeamGateway(teamID) });
-  const [creating, setCreating] = useState(false);
-  const [issued, setIssued] = useState<GatewayIssued | null>(null);
-  const list = useGatewayWrite();
-  const { confirm, dialog } = useConfirm();
-
+  const [view, setView] = useState<"budgets" | "usage">("budgets");
   if (query.isPending) return <PanelLoading label="Loading the gateway…" />;
   const v = query.data;
   if (!v) return <ReadFailure what="The gateway of this team" query={query} />;
@@ -69,10 +67,6 @@ function TeamGateway({ teamID, name }: Props) {
     );
   }
 
-  const names = new Map(v.members.map((m) => [m.user_id, personName(m)]));
-  const ownerOf = (k: GatewayKey): string =>
-    k.member ? (names.get(k.member) ?? "A former member") : k.bot ? `Bot ${k.bot}` : "The team";
-
   return (
     <div className="space-y-6">
       <div>
@@ -81,6 +75,23 @@ function TeamGateway({ teamID, name }: Props) {
       </div>
       <ReadFailure what="The gateway of this team" query={query} />
       <AboveBanner above={v.above} />
+      <Tabs value={view} onValueChange={setView} items={[{ value: "budgets", label: "Budgets and keys" }, { value: "usage", label: "Usage" }]} />
+      {view === "usage" ? <Card><Usage scope={{ level: "team", id: teamID }} /></Card> : <Budgets teamID={teamID} v={v} />}
+    </div>
+  );
+}
+
+function Budgets({ teamID, v }: { teamID: string; v: GatewayTeam }) {
+  const [creating, setCreating] = useState(false);
+  const [issued, setIssued] = useState<GatewayIssued | null>(null);
+  const list = useGatewayWrite();
+  const { confirm, dialog } = useConfirm();
+  const names = new Map(v.members.map((m) => [m.user_id, personName(m)]));
+  const ownerOf = (k: GatewayKey): string =>
+    k.member ? (names.get(k.member) ?? "A former member") : k.bot ? `Bot ${k.bot}` : "The team";
+
+  return (
+    <>
       {list.failure && (
         <InlineBanner tone="danger" layout="inline" dismissable onDismiss={list.clear}>{list.failure.text}</InlineBanner>
       )}
@@ -162,7 +173,7 @@ function TeamGateway({ teamID, name }: Props) {
       )}
       {issued && <SecretDialog issued={issued} baseURL={v.base_url} models={callableBy(v, issued.key)} onClose={() => setIssued(null)} />}
       {dialog}
-    </div>
+    </>
   );
 }
 

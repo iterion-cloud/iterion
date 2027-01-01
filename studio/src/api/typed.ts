@@ -128,13 +128,15 @@ async function send<T>(
   path: string,
   method: string,
   opts?: { params?: Record<string, string | number>; query?: Record<string, unknown>; body?: unknown },
+  as?: "text",
 ): Promise<T> {
   const init: RequestInit = { method };
   if (opts?.body !== undefined) init.body = JSON.stringify(opts.body);
   // apiRequest takes a fully-qualified path (no BASE_URL prefix) — our spec
   // paths already include the "/api" root — and carries the shared 401-refresh
   // + ApiError + 204 behaviour.
-  return apiRequest<T>(fill(path, opts?.params) + search(path, opts?.query), init);
+  const url = fill(path, opts?.params) + search(path, opts?.query);
+  return as ? apiRequest<T>(url, init, false, as) : apiRequest<T>(url, init);
 }
 
 export function apiGet<P extends PathsFor<"get">>(
@@ -142,6 +144,11 @@ export function apiGet<P extends PathsFor<"get">>(
   opts?: GetOpts<P, "get">,
 ): Promise<ResponseOf<P, "get">> {
   return send(path as string, "GET", opts as never);
+}
+
+/** apiGetText reads a file: an operation that answers one instead of its JSON, when it is asked to. */
+export function apiGetText<P extends PathsFor<"get">>(path: P, opts?: GetOpts<P, "get">): Promise<string> {
+  return send(path as string, "GET", opts as never, "text");
 }
 
 export function apiPost<P extends PathsFor<"post">>(

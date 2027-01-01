@@ -21,6 +21,7 @@ import (
 	gatewayadmin "github.com/iterion-cloud/iterion/pkg/llmgateway/admin"
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/catalog"
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/ledger"
+	"github.com/iterion-cloud/iterion/pkg/llmgateway/usage"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/platformcfg"
 	"github.com/iterion-cloud/iterion/pkg/pricefeed"
@@ -498,7 +499,7 @@ func TestTheGatewayWithoutSecondFactors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	admin := &gatewayadmin.Admin{Ledger: books, Books: led, Catalog: catalog.NewMemory(), Feeds: pricefeed.NewMemoryConfigStore(), Log: iterlog.Nop()}
+	admin := &gatewayadmin.Admin{Ledger: books, Books: led, Catalog: catalog.NewMemory(), Feeds: pricefeed.NewMemoryConfigStore(), Usage: usage.NewMemory(books, led.Kept(), time.UTC), Log: iterlog.Nop()}
 	link := gatewayadmin.LinkForTest(admin, platformcfg.LLMGatewayMark{Store: platformcfg.NewMemoryStore[platformcfg.LLMGateway]()})
 	f := newAuthRouteFixtureWith(t, func(c *Config) { c.LLMGateway = link })
 	admin.Directory = gatewayadmin.Identities{Store: f.ids}

@@ -78,8 +78,12 @@ func (a *Admin) Certify(ctx context.Context, name string, rev int64, most ledger
 	if last.StateAt(now) == catalog.CertificationRuns {
 		return ErrCertifying
 	}
+	// Its record is about to be another one's.
+	if err := a.keepTrial(ctx, last); err != nil {
+		return err
+	}
 	c := catalog.Certification{
-		Model: name, Rev: last.Rev, Token: newID(), Digest: t.Digest(p.BaseURL), State: catalog.CertificationRuns,
+		Model: name, Rev: last.Rev, Token: newID(), Digest: t.Digest(p.BaseURL), Provider: p.ID, State: catalog.CertificationRuns,
 		Lease: until(now), Calls: calls, Most: most, Started: now.UTC().Truncate(time.Millisecond), By: by,
 	}
 	// An answer nobody understood leaves a record that no server runs, until its

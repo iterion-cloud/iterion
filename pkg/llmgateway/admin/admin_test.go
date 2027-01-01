@@ -13,6 +13,7 @@ import (
 
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/catalog"
 	"github.com/iterion-cloud/iterion/pkg/llmgateway/ledger"
+	"github.com/iterion-cloud/iterion/pkg/llmgateway/usage"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/pricefeed"
 )
@@ -84,6 +85,7 @@ func newRig(t *testing.T) *rig {
 		members: map[string]bool{"t1/u1": true},
 	}
 	r := &rig{T: t, Admin: Admin{Catalog: catalog.NewMemory(), Ledger: store, Directory: dir, Books: led, Installation: &mark{},
+		Usage: usage.NewMemory(store, led.Kept(), time.UTC),
 		Feeds: pricefeed.NewMemoryConfigStore(), Sealer: aSealer(t), Transport: &company{}, Log: iterlog.Nop()}, dir: dir, led: led}
 	for _, h := range []ledger.HolderID{ledger.Global, ledger.Org("o1"), ledger.Team("t1")} {
 		r.must(store.Configure(t.Context(), h, 0, ledger.Settings{}))
@@ -94,7 +96,7 @@ func newRig(t *testing.T) *rig {
 // twin is the same gateway seen by another request, whose stores a test replaces.
 func (r *rig) twin() *rig {
 	return &rig{T: r.T, dir: r.dir, led: r.led, Admin: Admin{
-		Catalog: r.Catalog, Ledger: r.Ledger, Directory: r.Directory, Books: r.Books, Installation: r.Installation, Feeds: r.Feeds}}
+		Catalog: r.Catalog, Ledger: r.Ledger, Directory: r.Directory, Books: r.Books, Installation: r.Installation, Feeds: r.Feeds, Usage: r.Usage}}
 }
 
 func (r *rig) must(err error) {

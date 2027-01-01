@@ -203,7 +203,8 @@ func newRemoteGatewayCmd() *cobra.Command {
 		Use:   "gateway",
 		Short: "Administer the LLM gateway: budgets, limits, keys, providers and models (ADR-196)",
 		Long: `Administer the LLM gateway of the remote instance: what each budget may still
-spend, its limits, its pauses and its keys, and the providers and models it serves.
+spend, its limits, its pauses and its keys, who used it, and the providers and models
+it serves.
 
 Three levels decide, each on what is under it: the platform on its own budget and
 on the organizations', an organization on its teams', a team on its members' and
@@ -215,7 +216,7 @@ a session: a personal access token, the one credential the CLI stores, issues
 nothing that would outlive it. They are the studio's.`,
 	}
 	cmd.AddCommand(newRemoteGatewayShowCmd(), newRemoteGatewayLimitsCmd(), newRemoteGatewayPauseCmd(true), newRemoteGatewayPauseCmd(false),
-		newRemoteGatewayTopUpCmd(), newRemoteGatewayReopenCmd(), newRemoteGatewayMemberKeysCmd(), newRemoteGatewayMemberLimitsCmd(), newRemoteGatewayKeysCmd(), newRemoteGatewayRemoveCmd(),
+		newRemoteGatewayTopUpCmd(), newRemoteGatewayUsageCmd(), newRemoteGatewayReopenCmd(), newRemoteGatewayMemberKeysCmd(), newRemoteGatewayMemberLimitsCmd(), newRemoteGatewayKeysCmd(), newRemoteGatewayRemoveCmd(),
 		newRemoteGatewayCatalogCmd(), newRemoteGatewayRateCmd(), newRemoteGatewayProviderCmd(), newRemoteGatewayModelCmd())
 	return cmd
 }
