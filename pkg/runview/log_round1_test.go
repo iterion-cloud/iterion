@@ -66,13 +66,18 @@ func TestReArmPublishesTheStopCause(t *testing.T) {
 	t.Fatalf("the merge ended without a cause: errors = %v, want ErrSourceClosed", got)
 }
 
-// E3 is a promise about a run nobody produces here, not a verdict frozen when
-// its window opened: a run resumed inside the window keeps its stream.
-func TestSettleReReadsTheRunBeforeEnding(t *testing.T) {
+func useSingleLogSettle(t *testing.T) {
+	t.Helper()
 	prevSettle, prevEvery := logTerminalSettle, logTerminalSettleEvery
 	logTerminalSettle, logTerminalSettleEvery = time.Millisecond, time.Millisecond
 	t.Cleanup(func() { logTerminalSettle, logTerminalSettleEvery = prevSettle, prevEvery })
 	tightenBoundLogPoll(t, time.Hour) // Only the immediate status poll arms the settle.
+}
+
+// E3 is a promise about a run nobody produces here, not a verdict frozen when
+// its window opened: a run resumed inside the window keeps its stream.
+func TestSettleReReadsTheRunBeforeEnding(t *testing.T) {
+	useSingleLogSettle(t)
 	tightenLogLaneWait(t, 20*time.Millisecond)
 
 	svc, native := newLogLaneService(t)
@@ -97,6 +102,13 @@ func TestSettleReReadsTheRunBeforeEnding(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("settle never reached its final decision")
 	}
+	assertResumedLogOpen(t, svc, native, sink, before)
+}
+
+func assertResumedLogOpen(t *testing.T, svc *Service, native *store.FilesystemRunStore, sink *logSink, before string) {
+	t.Helper()
+	ctx := t.Context()
+	// The merge must finish deciding before it can ship these new bytes.
 	if err := native.AppendRunLog(ctx, "r", int64(len(before)), []byte("after\n")); err != nil {
 		t.Fatal(err)
 	}

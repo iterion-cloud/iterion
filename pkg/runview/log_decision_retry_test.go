@@ -122,7 +122,9 @@ func TestLogHeldLaneStatusRetriesConsumedWatch(t *testing.T) {
 		t.Fatalf("errors=%v; want a warning then typed refusal despite held lane", errs)
 	}
 }
+
 func TestLogSettleRechecksTerminalAfterForeignLaneRead(t *testing.T) {
+	useSingleLogSettle(t)
 	svc, native := newLogLaneService(t)
 	if err := seedOriginRun(t.Context(), native, "r", "before", store.LegacyValueFormat, store.RunStatusRunning, 0); err != nil {
 		t.Fatal(err)
@@ -135,14 +137,19 @@ func TestLogSettleRechecksTerminalAfterForeignLaneRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	bound := boundOriginCtx(t, svc, "r")
-	writeNativeRunLog(t, native, "r", "before\n")
-	tightenBoundLogPoll(t, time.Hour)
+	const before = "before\n"
+	writeNativeRunLog(t, native, "r", before)
+
 	resumed := make(chan error, 1)
 	svc.store = &countingLogOriginStore{FilesystemRunStore: native, fn: func(ctx context.Context, id string, n int32) (*store.Run, error) {
-		if n == 3 {
+		run, err := native.LoadRun(ctx, id)
+		// After the initial poll and stillTerminal, the foreign lane check
+		// reads a finished run. Resume before returning that snapshot so
+		// only the final status recheck can see the change.
+		if n == 3 && err == nil {
 			resumed <- native.UpdateRunStatus(ctx, id, store.RunStatusRunning, "")
 		}
-		return native.LoadRun(ctx, id)
+		return run, err
 	}}
 	svc.liveEvents.beforeLogSettleEnd = func() { svc.logRegistry.acquire("r", stale, logDurable) }
 	out := runstream.NewLogPipe()
@@ -151,6 +158,7 @@ func TestLogSettleRechecksTerminalAfterForeignLaneRead(t *testing.T) {
 	}
 	defer out.Close()
 	sink := newLogSink(out)
+	sink.awaitText(t, before, 2*time.Second)
 	select {
 	case err := <-resumed:
 		if err != nil {
@@ -159,14 +167,5 @@ func TestLogSettleRechecksTerminalAfterForeignLaneRead(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("did not reach E3 origin check")
 	}
-	select {
-	case <-sink.done:
-		by, count := svc.liveEvents.logEndBy("r")
-		run, err := native.LoadRun(bound, "r")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Fatalf("stream closed via %q (%d applies), status=%s, errors=%v; want open resumed stream", by, count, run.Status, sink.errorsSoFar())
-	case <-time.After(250 * time.Millisecond):
-	}
+	assertResumedLogOpen(t, svc, native, sink, before)
 }
