@@ -11,12 +11,23 @@ import (
 
 func TestLogSettleAdoptsProducerRegisteredAtDecision(t *testing.T) {
 	svc, native := newLogLaneService(t)
-	tightenBoundLogPoll(t, time.Hour)
+	useSingleLogSettle(t)
 	seedLogLaneRun(t, native, "r", store.RunStatusFinished)
 	writeNativeRunLog(t, native, "r", "existing\n")
 	ready := make(chan *RunLogBuffer, 1)
 	svc.liveEvents.beforeLogSettleEnd = func() {
 		buf, _ := svc.prepareRunLog(t.Context(), "r")
+		// Consume the registration wake while the merge is in this hook.
+		// A later watch retry must not rescue a missed adoption here.
+		reg := svc.logRegistry
+		reg.mu.Lock()
+		for wake := range reg.watches["r"] {
+			select {
+			case <-wake:
+			default:
+			}
+		}
+		reg.mu.Unlock()
 		ready <- buf
 	}
 	sink := newLogSink(subscribeBoundLogs(t, svc, "r"))
@@ -34,8 +45,8 @@ func TestLogSettleAdoptsProducerRegisteredAtDecision(t *testing.T) {
 	svc.dropRunLog("r", buf)
 	text, errs := sink.awaitEnd(t, 5*time.Second)
 	by, applies := svc.liveEvents.logEndBy("r")
-	if by == logEndBySettle || applies != 1 || text != "existing\nfinalize\n" || len(errs) != 0 {
-		t.Fatalf("end = %q (%d applications), text = %q, errors = %v; want the producer's end and all its bytes", by, applies, text, errs)
+	if by != logEndByLane || applies != 1 || text != "existing\nfinalize\n" || len(errs) != 0 {
+		t.Fatalf("end = %q (%d applications), text = %q, errors = %v, want the live producer's end and all its bytes", by, applies, text, errs)
 	}
 }
 
