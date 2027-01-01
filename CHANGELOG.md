@@ -3,6 +3,287 @@
 Generated from Conventional Commits at each release. Older majors are archived
 under [docs/changelog/](https://github.com/iterion-cloud/iterion/tree/main/docs/changelog).
 
+## [7.68.0](https://github.com/iterion-cloud/iterion/compare/v7.67.0...v7.68.0) (2027-01-01)
+
+### Features
+
+* **acp:** a vendor's error status is the turn's outcome, not an uncertain one ([#4905](https://github.com/iterion-cloud/iterion/issues/4905)) ([68536ea](https://github.com/iterion-cloud/iterion/commit/68536ea6dab8753d1d7d251595da53449eff72c5)), references [#4516](https://github.com/iterion-cloud/iterion/issues/4516)
+
+    <details><summary>why</summary>
+
+    A native ACP turn whose vendor answered with an HTTP error status ended as an ambiguous effect: neither retried nor classified, where a direct provider retries a rate limit and names a refused key.
+
+    </details>
+* **auth:** trust an identity provider's second factor, with its protections and migration step ([#4877](https://github.com/iterion-cloud/iterion/issues/4877)) ([a74111b](https://github.com/iterion-cloud/iterion/commit/a74111b7df80c7afac36676e8b886f2bf3267c6d)), closes [#4612](https://github.com/iterion-cloud/iterion/issues/4612), references [#4343](https://github.com/iterion-cloud/iterion/issues/4343) [#4334](https://github.com/iterion-cloud/iterion/issues/4334)
+
+    <details><summary>why</summary>
+
+    A void records every link that protected the account, and the reset path it leaves ends once they all protect it again. When the owner then removed one the void had left standing, on untainted proofs, nothing could satisfy that list any more: only an administrator's reset ended the path, even with the voided flag on again.
+
+    </details>
+* **ci:** land.sh writes, signs and pushes the squash itself ([#4866](https://github.com/iterion-cloud/iterion/issues/4866)) ([e178eca](https://github.com/iterion-cloud/iterion/commit/e178eca9ba23bfa1b16d3891645a38b825584630)), references [#4860](https://github.com/iterion-cloud/iterion/issues/4860)
+
+    <details><summary>why</summary>
+
+    GitHub's merge button writes the squash as GitHub <noreply@github.com>, signed with GitHub's own key: verified on GitHub, never on another forge. main is to be one history, commit ids included, on GitHub and on the PIC GitLab, so land.sh keeps every check it made and writes the squash:
+
+    </details>
+* **llmgateway:** a default quota for new members, and a key a colleague puts to work (ADR-196) ([#4903](https://github.com/iterion-cloud/iterion/issues/4903)) ([584dba0](https://github.com/iterion-cloud/iterion/commit/584dba0eb4e3e8f5ddf2bf2a3b69605cea4a9bdf)), references [#4820](https://github.com/iterion-cloud/iterion/issues/4820)
+
+    <details><summary>why</summary>
+
+    A team sets the limits that a new member starts with. They are copied when the member's budget opens, at their first key, so that one write still judges each budget: a later change moves nobody, and what an administrator decided for a member before stays.
+
+    </details>
+* **llmgateway:** administer the gateway by its budgets, its role and its routes (ADR-196, S3c) ([#4857](https://github.com/iterion-cloud/iterion/issues/4857)) ([b238e07](https://github.com/iterion-cloud/iterion/commit/b238e07fe3894c9c143c6472c4dd2c87b913655e)), references [#4820](https://github.com/iterion-cloud/iterion/issues/4820)
+
+    <details><summary>why</summary>
+
+    Three levels decide, each on what is under it: the platform on its own budget and on the organizations', an organization on its teams', a team on its members' and its keys'. Every budget takes the same three gestures: limits, a pause, a top-up of the window its administrator saw. Thirty routes and `iterion remote gateway` make them.
+
+    </details>
+* **llmgateway:** administer the providers, the models and their certification (ADR-196, S3d) ([#4869](https://github.com/iterion-cloud/iterion/issues/4869)) ([a04eaf3](https://github.com/iterion-cloud/iterion/commit/a04eaf35019e903512fd5c3c4298bb5601fe87f0)), references [#4820](https://github.com/iterion-cloud/iterion/issues/4820)
+
+    <details><summary>why</summary>
+
+    The platform connects a provider, declares a public model, has it certified and turns it on, from seven routes and `iterion remote gateway`.
+
+    </details>
+* **llmgateway:** an image and an option of the chart (ADR-196, S5a) ([#4875](https://github.com/iterion-cloud/iterion/issues/4875)) ([a6b2224](https://github.com/iterion-cloud/iterion/commit/a6b22248a9732cf963d2b8963b676c9c2c19a8b6)), references [#4820](https://github.com/iterion-cloud/iterion/issues/4820)
+
+    <details><summary>why</summary>
+
+    The LLM gateway has its own image, one static binary and the public roots of trust, signed with each release and followed on main by :edge in a workflow of its own. The chart deploys it with llmGateway.enabled, off by default: a render without the option holds nothing of it, and an install whose stored values predate it still renders.
+
+    </details>
+* **llmgateway:** close an access at the gateway before iterion ends it (ADR-196, S3b) ([#4851](https://github.com/iterion-cloud/iterion/issues/4851)) ([7f63ba2](https://github.com/iterion-cloud/iterion/commit/7f63ba2320d438d84a3fcd155ad08d3713023f7f)), references [#4820](https://github.com/iterion-cloud/iterion/issues/4820)
+
+    <details><summary>why</summary>
+
+    A member's gateway keys went on spending after iterion removed the member, disabled the account, or suspended or deleted the team or the organization.
+
+    </details>
+* **llmgateway:** close an access on its holder, and edit at a revision (ADR-196, S3a) ([#4847](https://github.com/iterion-cloud/iterion/issues/4847)) ([a6d1525](https://github.com/iterion-cloud/iterion/commit/a6d15256cb32d231b8dcb360167d7994cc058321)), references [#4820](https://github.com/iterion-cloud/iterion/issues/4820)
+
+    <details><summary>why</summary>
+
+    The core of the gateway's administration, without a route yet.
+
+    </details>
+* **pic:** deliver main and the tags as they are, once the PIC can verify them ([#4874](https://github.com/iterion-cloud/iterion/issues/4874)) ([44bc6fc](https://github.com/iterion-cloud/iterion/commit/44bc6fc81c17184743b90a326c0884e1d15235a6)), references [#4860](https://github.com/iterion-cloud/iterion/issues/4860)
+
+    <details><summary>why</summary>
+
+    Main becomes one history on both forges, every commit signed by the operator, so a delivery has nothing left to rewrite. deliver.sh stops replaying commits: it fast-forwards the PIC's main, creates the tags it lacks, and pushes them in one atomic push whose outcome is read back on the PIC. It never forces, moves or deletes a ref.
+
+    </details>
+* **release:** CI signs the releases it cuts, with a key of their own ([#4890](https://github.com/iterion-cloud/iterion/issues/4890)) ([36ee672](https://github.com/iterion-cloud/iterion/commit/36ee67229f5b0b67989f48d0897510a9bb773732)), references [#4860](https://github.com/iterion-cloud/iterion/issues/4860)
+
+    <details><summary>why</summary>
+
+    A cut waited for the operator's signature, and every landing on main made it stale. A sign job now lands it a minute after it is written: `releaseflow sign` proves the cut as the operator's command does, writes the same commit and tag under the release key, and pushes both at once with the release app's token.
+
+    </details>
+* **release:** the operator signs and lands the release commit CI cuts ([#4876](https://github.com/iterion-cloud/iterion/issues/4876)) ([4d9903a](https://github.com/iterion-cloud/iterion/commit/4d9903aa3238e8fab168a737bd8fc69d209f046a)), references [#4860](https://github.com/iterion-cloud/iterion/issues/4860)
+
+    <details><summary>why</summary>
+
+    CI still decides, derives and proves a release, but no longer writes it on main: publish leaves the commit on release-cut/vX.Y.Z, where GitHub signs it, and ends green. No other forge can verify that signature, and no signing key enters CI, so `task release:land` writes the commit that lands on the operator's machine: the cut's tree, parent, author line and message, the operator as committer, signed, with a signed tag. Both go in one atomic push, each ref leased, under land.sh's lock. The…
+
+    </details>
+* **release:** the release verifiers follow a re-signed release commit to its original ([#4872](https://github.com/iterion-cloud/iterion/issues/4872)) ([cb96326](https://github.com/iterion-cloud/iterion/commit/cb9632634c880cb7687d84775f5dd4ef59e3309f)), references [#4860](https://github.com/iterion-cloud/iterion/issues/4860)
+
+    <details><summary>why</summary>
+
+    A release signature names the commit its workflow ran on. main's history is to be written again so that every commit carries one signer on every forge: each copy keeps its tree and its message, closed by a line `Original-Commit: SHA`, and the release tags move with it. Pinned to the copy, the certificate of every release cut so far would stop verifying.
+
+    </details>
+* **server,studio:** the runs stats response counts the runs whose cost scan failed, and the studio says so ([#4868](https://github.com/iterion-cloud/iterion/issues/4868)) ([1d014c0](https://github.com/iterion-cloud/iterion/commit/1d014c0d8f7963cef92bf5990518666f004501de)), references [#4819](https://github.com/iterion-cloud/iterion/issues/4819)
+
+    <details><summary>why</summary>
+
+    GET /api/v1/runs/stats carries an additive partial_cost_runs: the number of runs whose cost scan failed while the response was built, counted per run (a scan that stops does not say where in the run's timeline it stopped, so a day-level mark would be a guess), with the request's context alive (an abandoned load counts nothing: that response never leaves), whether the log speaks or not. Each counted run's cost is summed up to where its scan stopped, so the totals may be short — possibly by…
+
+    </details>
+* **studio:** administer the LLM gateway from the studio (ADR-196, S4) ([#4873](https://github.com/iterion-cloud/iterion/issues/4873)) ([2122628](https://github.com/iterion-cloud/iterion/commit/2122628886335520ee69baaa0430d147eea3e2e1)), references [#4820](https://github.com/iterion-cloud/iterion/issues/4820)
+
+    <details><summary>why</summary>
+
+    A member reads what they may still spend in each of their teams, and creates, rotates and revokes their own keys when the team lets them. An administrator of a team limits, tops up and pauses its members and its keys. An organization shares its budget between its teams. The platform bounds the whole and each organization, connects the providers, declares the models, has them certified and puts them in service. A super-admin gives and takes the gateway's role.
+
+    </details>
+
+### Bug Fixes
+
+* **auth:** a policy a later binary wrote, bounded sign-in logs, and act tests that hold under load ([#4899](https://github.com/iterion-cloud/iterion/issues/4899)) ([fb8c1d9](https://github.com/iterion-cloud/iterion/commit/fb8c1d9f4557f32aff64e2ecd8e04c6bcdf4908e)), references [#4343](https://github.com/iterion-cloud/iterion/issues/4343) [#4882](https://github.com/iterion-cloud/iterion/issues/4882) [#4751](https://github.com/iterion-cloud/iterion/issues/4751)
+
+    <details><summary>why</summary>
+
+    Small defects noted while building ADR-191.
+
+    </details>
+* **auth:** a replaced provider key, unread claims, and GitHub's origin ([#4878](https://github.com/iterion-cloud/iterion/issues/4878)) ([b2a8a05](https://github.com/iterion-cloud/iterion/commit/b2a8a0520f283ddf671e7ce4adad292b9f10d389)), references [#4343](https://github.com/iterion-cloud/iterion/issues/4343)
+
+    <details><summary>why</summary>
+
+    Three old edges of the sign-in connectors, found while reviewing ADR-191.
+
+    </details>
+* **auth:** announce policy deadlines for Agora devices, and stop reading every session's proofs ([#4902](https://github.com/iterion-cloud/iterion/issues/4902)) ([97c5db0](https://github.com/iterion-cloud/iterion/commit/97c5db0fe176c634e1fbc4bd9e6225a5307005bd)), closes [#4880](https://github.com/iterion-cloud/iterion/issues/4880) [#4839](https://github.com/iterion-cloud/iterion/issues/4839), references [#4343](https://github.com/iterion-cloud/iterion/issues/4343) [#4334](https://github.com/iterion-cloud/iterion/issues/4334)
+
+    <details><summary>why</summary>
+
+    Before a stricter sign-in policy takes effect, iterion mails the people whose personal access tokens will stop working. An Agora device is judged on the same day by the same policy, and an account that had one and no token got no mail.
+
+    </details>
+* **auth:** never auto-link the administrator of another organization ([#4854](https://github.com/iterion-cloud/iterion/issues/4854)) ([ef922ba](https://github.com/iterion-cloud/iterion/commit/ef922ba7f094bc3192e443acd8829557e4cd5586)), references [#4820](https://github.com/iterion-cloud/iterion/issues/4820)
+
+    <details><summary>why</summary>
+
+    An organization can let its identity provider sign in as an existing account by its e-mail address. canAutoLink refused it for a super-admin and for the admin of another team, not for the admin of another organization, who administers its teams without a membership of any.
+
+    </details>
+* **ci:** a landed pull request is marked merged, not closed ([#4879](https://github.com/iterion-cloud/iterion/issues/4879)) ([406089c](https://github.com/iterion-cloud/iterion/commit/406089c8c3a47c46599963e4699815d7e990b04b)), closes [#4860](https://github.com/iterion-cloud/iterion/issues/4860) [#4870](https://github.com/iterion-cloud/iterion/issues/4870) [#4871](https://github.com/iterion-cloud/iterion/issues/4871)
+
+    <details><summary>why</summary>
+
+    land.sh moved the pull request's branch and main to the squash in one atomic push. GitHub then closed #4870 and #4871 unmerged, which it offers no way to undo; their squashes are on main, signed and verified.
+
+    </details>
+* **ci:** the conformance job's mongod gets its file limit and memory storage ([#4884](https://github.com/iterion-cloud/iterion/issues/4884)) ([0519d74](https://github.com/iterion-cloud/iterion/commit/0519d74451a7554b8efee4c8481e0bf3ec82e96a)), references [#4877](https://github.com/iterion-cloud/iterion/issues/4877) [#4670](https://github.com/iterion-cloud/iterion/issues/4670) [#4343](https://github.com/iterion-cloud/iterion/issues/4343)
+
+    <details><summary>why</summary>
+
+    Two limits turned mongo-conformance red without a failing test.
+
+    </details>
+* **ci:** the conformance job's mongod may open as many files as it needs ([#4898](https://github.com/iterion-cloud/iterion/issues/4898)) ([589b1e5](https://github.com/iterion-cloud/iterion/commit/589b1e5f31bace339a7c341a9c36c25eb25ce886)), references [#4875](https://github.com/iterion-cloud/iterion/issues/4875) [#4884](https://github.com/iterion-cloud/iterion/issues/4884) [#4670](https://github.com/iterion-cloud/iterion/issues/4670)
+
+    <details><summary>why</summary>
+
+    mongo-conformance turned red on #4875 with mongod gone: "Too many open files" at the 64000 of #4884, WiredTiger error 24, fatal assertion 50853. Every test after that failed on a dead server.
+
+    </details>
+* **ci:** the last review findings on landing a pull request and a release ([#4888](https://github.com/iterion-cloud/iterion/issues/4888)) ([09dd48a](https://github.com/iterion-cloud/iterion/commit/09dd48a5cc75f3bb26fc5e571d64492c4bd3df24)), references [#4860](https://github.com/iterion-cloud/iterion/issues/4860)
+
+    <details><summary>why</summary>
+
+    GitHub creates the run of `test` once the jobs it needs are done. After the branch went back once, the judged head still shows its former green `test` while the new jobs run; the next move of the branch supersedes them, and the head gets a cancelled `test`. Read then, it sent the branch back a second time, for one more CI cycle and nothing gained.
+
+    </details>
+* **claw:** a sandboxed node keeps the memory of its team ([#4892](https://github.com/iterion-cloud/iterion/issues/4892)) ([6a6f125](https://github.com/iterion-cloud/iterion/commit/6a6f125bd42d1d5ad1bef8945db0f535915772dd)), references [#4516](https://github.com/iterion-cloud/iterion/issues/4516)
+
+    <details><summary>why</summary>
+
+    The `memory:` tools of a sandboxed claw node worked on the container's own disk. The agent was told its note was written, and the note went with the container: the next run started with none.
+
+    </details>
+* **claw:** a tool the launcher runs for a sandboxed node answers with placeholders ([#4894](https://github.com/iterion-cloud/iterion/issues/4894)) ([624f401](https://github.com/iterion-cloud/iterion/commit/624f401ee5bda4c6b7f57516988bf3ae56876c92)), references [#4516](https://github.com/iterion-cloud/iterion/issues/4516)
+
+    <details><summary>why</summary>
+
+    A tool's answer that quotes a known secret reaches the model with the secret's placeholder. A sandboxed claw node did not do it for the tools its launcher runs, those of an MCP server first: its runner holds no secret guard. On an `acp/` route, the node failed instead.
+
+    </details>
+* **claw:** an agent reads back the memory it keeps ([#4883](https://github.com/iterion-cloud/iterion/issues/4883)) ([4b0071f](https://github.com/iterion-cloud/iterion/commit/4b0071fb5561c902110f7458a84438a9dc24d996)), references [#4516](https://github.com/iterion-cloud/iterion/issues/4516)
+
+    <details><summary>why</summary>
+
+    Two cases where a claw agent could not use its memory:
+
+    </details>
+* **cli:** read runs through the read door, and refuse a run whose deletion began (Refs [#3952](https://github.com/iterion-cloud/iterion/issues/3952)) ([#4886](https://github.com/iterion-cloud/iterion/issues/4886)) ([d930cf6](https://github.com/iterion-cloud/iterion/commit/d930cf6f55d25c607ae5da09fb38664d889bac9b))
+
+    <details><summary>why</summary>
+
+    The bare run reads left in pkg/cli go through store.ObserveRun and ObserveRunFrom, which bind the run's identity to the context: lock-free where the command writes nothing to the run, default where it writes it next, under the binding returned. A run under the first data protocol goes on under its value format alone, as pkg/dispatcher does. Two rows stay on the census, both births.
+
+    </details>
+* **cloud:** a cancelled run hands over where it stopped, and a resume asks before it replays (Refs [#4760](https://github.com/iterion-cloud/iterion/issues/4760)) ([#4885](https://github.com/iterion-cloud/iterion/issues/4885)) ([0c4724d](https://github.com/iterion-cloud/iterion/commit/0c4724de22bdca94bda663b0968fc16d359f756c))
+
+    <details><summary>why</summary>
+
+    A cloud cancel revokes the runner's right to write, so the last checkpoint of a running node was refused and lost. The resume then ran finished nodes again, billing and publishing twice, and nobody was asked.
+
+    </details>
+* **dispatcher:** read runs through the read door, and decide a run whose deletion began (Refs [#3952](https://github.com/iterion-cloud/iterion/issues/3952)) ([#4852](https://github.com/iterion-cloud/iterion/issues/4852)) ([2a33d9f](https://github.com/iterion-cloud/iterion/commit/2a33d9ff2e62c6aec954426be83dd8156f248f72))
+
+    <details><summary>why</summary>
+
+    The bare run reads left in pkg/dispatcher go through store.ObserveRun and ObserveRunFrom, which bind the run's identity to the context: lock-free where the reader writes nothing to the run, default where it writes it next, under the binding returned. Two rows stay on the census, both births.
+
+    </details>
+* **llmgateway:** certify a model again, and take an address that ends in /v1 ([#4900](https://github.com/iterion-cloud/iterion/issues/4900)) ([9c97e1e](https://github.com/iterion-cloud/iterion/commit/9c97e1ea7bee485a330d96091ebf9f7c4fbed19d)), references [#4820](https://github.com/iterion-cloud/iterion/issues/4820)
+
+    <details><summary>why</summary>
+
+    The catalog said what a certification may cost only for a model that had none, so neither the studio nor the command line could offer another one. It now says it for every model that can be certified, and why for the others. The studio offers "Certify again" and says what the model may lose by it, and the list of the command line shows the one that runs.
+
+    </details>
+* **runner:** a bot finds its memory again on a repository it comes back to ([#4887](https://github.com/iterion-cloud/iterion/issues/4887)) ([f7f32ac](https://github.com/iterion-cloud/iterion/commit/f7f32acbd8ccd065976b74b26cee8f8a94cfba7c)), references [#4516](https://github.com/iterion-cloud/iterion/issues/4516)
+
+    <details><summary>why</summary>
+
+    The memory of a `bot` or `project` space, and an agent's own MEMORY.md, are kept per project. The project of a cloud run was its clone, a directory made for that run: the next run of the bot on the repository started with none.
+
+    </details>
+* **runner:** give a run without a repository a workspace of its own ([#4850](https://github.com/iterion-cloud/iterion/issues/4850)) ([503b4eb](https://github.com/iterion-cloud/iterion/commit/503b4eb70b207182e1fddc33a6b75b7953f2e46f)), references [#4516](https://github.com/iterion-cloud/iterion/issues/4516)
+
+    <details><summary>why</summary>
+
+    A repo-bound run works in a clone of its own, removed when the run returns. A run without a repository now gets the same isolation guarantee: an empty directory, `<runner workdir>/workspaces/<run id>`, removed with the run.
+
+    </details>
+* **runner:** have claw agents work on the board of their team ([#4856](https://github.com/iterion-cloud/iterion/issues/4856)) ([a21a6ec](https://github.com/iterion-cloud/iterion/commit/a21a6ec8a173d4c560a699855b31dc1bc3ec6fc8)), references [#4516](https://github.com/iterion-cloud/iterion/issues/4516)
+
+    <details><summary>why</summary>
+
+    A cloud runner resolves the board of a run from its team, for native board actions and for the board server of a sandboxed node. The board tools of a claw agent now use the same one: a ticket an agent files is on its team's board, and the next run of the team finds it there.
+
+    </details>
+* **runner:** keep the state of each run in a directory of its own ([#4870](https://github.com/iterion-cloud/iterion/issues/4870)) ([c8ca728](https://github.com/iterion-cloud/iterion/commit/c8ca728e13bddff4b8b8debad3559890c5ea2c0b)), references [#4516](https://github.com/iterion-cloud/iterion/issues/4516)
+
+    <details><summary>why</summary>
+
+    A cloud run keeps a few things on its pod that are neither its workspace nor in the store: the vault of its privacy tools, the state of plan mode and of its CLI agents, the tokens and tool schemas of its MCP servers. They now live in `<runner workdir>/state/<run id>`, used by that run alone.
+
+    </details>
+* **runtime:** a best_effort join waits for the human gate nobody answered (Refs [#4760](https://github.com/iterion-cloud/iterion/issues/4760)) ([#4855](https://github.com/iterion-cloud/iterion/issues/4855)) ([2383ed8](https://github.com/iterion-cloud/iterion/commit/2383ed85dfb75d0c1a9ba77e7db2316c9b297d6d))
+
+    <details><summary>why</summary>
+
+    `await: best_effort` goes on without the branches that failed. It also went on without a branch the budget had cut before its human gate, or one whose question the store had refused: what follows the join, a merge or a deployment, ran without the answer the bot asks for.
+
+    </details>
+* **secretguard:** placeholders stay whole, and ambient values cover no other ([#4889](https://github.com/iterion-cloud/iterion/issues/4889)) ([840ee99](https://github.com/iterion-cloud/iterion/commit/840ee99e14c140bbbafc2969851379b90b3b1bbb)), references [#4516](https://github.com/iterion-cloud/iterion/issues/4516)
+
+    <details><summary>why</summary>
+
+    When the name of a secret holds the value of another, as `staging_token` holds `staging`, the guard replaced the value inside the placeholder of the first. A command that named `{{secrets.staging_token}}` in a prompt then ran with the text of a placeholder instead of the secret, and a sandboxed node on an `acp/` route failed, its text never reading the same twice. The egress proxy refused a request that carried such a placeholder.
+
+    </details>
+* **studio:** the sidebar starts folded on a narrow screen ([#4901](https://github.com/iterion-cloud/iterion/issues/4901)) ([239391c](https://github.com/iterion-cloud/iterion/commit/239391cf1d1e5687f70f08a2251b1a3a10659f65)), references [#4820](https://github.com/iterion-cloud/iterion/issues/4820)
+
+    <details><summary>why</summary>
+
+    On a phone it took more than half of every page. Up to 767 px it is now a rail, which opens for one time only: it folds again once the page is another one, once one of its own links led to the same page, and once the screen was wide. What was chosen on a wide screen is kept apart. A page zoomed in to that width does the same.
+
+    </details>
+* **text:** the six byte cuts outside Exact territory move onto textclip.Clip ([#4859](https://github.com/iterion-cloud/iterion/issues/4859)) ([8d4dacf](https://github.com/iterion-cloud/iterion/commit/8d4dacfdf197792765fe49bbccd50657960730dc)), references [#4466](https://github.com/iterion-cloud/iterion/issues/4466)
+
+    <details><summary>why</summary>
+
+    Six sites cut a diagnostic on a byte index and left half of a multi-byte character at the bound — invalid UTF-8, shown as an escaped byte by %q: the script host's refusal evidence (clip), a response-contract violation's path, the desktop updater's manifest excerpt, the cloud client's prose error snippet, the authoring assistant's python diagnostic, and the auth log's header sample (logSample). Each now cuts through textclip.Clip, on a rune boundary: the output is byte-identical wherever no…
+
+    </details>
+* **text:** the two byte cuts that emitted invalid UTF-8 move onto textclip.Clip ([#4853](https://github.com/iterion-cloud/iterion/issues/4853)) ([da389f9](https://github.com/iterion-cloud/iterion/commit/da389f93e98368ff687485062eb303ea6a1f940f)), references [#4466](https://github.com/iterion-cloud/iterion/issues/4466)
+
+    <details><summary>why</summary>
+
+    gatePauseCause (pkg/server/forge_gate_pause_notice.go) and firstLineOf (pkg/connector/exec/response.go) cut their 300-byte bound at a byte index: a multi-byte character straddling it left half of itself in a PR comment and in a run's error text — 303 bytes of invalid UTF-8, the case #4466 reproduces. Both now cut through textclip.Clip, on a rune boundary; the output is byte-identical wherever the old one was valid, and gatePauseCause still trims the cut before its marker.
+
+    </details>
+
 ## [7.67.0](https://github.com/iterion-cloud/iterion/compare/v7.66.0...v7.67.0) (2026-12-30)
 
 ### Features
