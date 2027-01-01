@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/iterion-cloud/iterion/pkg/valuecodec"
 )
 
 // encodingsOf returns the distinct textual representations a secret
@@ -22,6 +24,7 @@ import (
 //   - hex, lower and upper case
 //   - URL query / path percent-encoding
 //   - JSON string escaping (the body between the quotes)
+//   - the text a record holds of a value that is not UTF-8
 //
 // Duplicates (an encoding equal to the raw value, or to a prior
 // encoding) are dropped so the matcher stays minimal.
@@ -84,8 +87,23 @@ func encodingsOf(v string) []string {
 	for _, body := range jsonBodies(v) {
 		add(body)
 	}
+	for _, form := range recordedForms(v) {
+		add(form)
+	}
 
 	return out
+}
+
+// recordedForms returns the text a run and its records hold of a value that is
+// not UTF-8, each such byte U+FFFD (valuecodec.ValidText), as it is and inside
+// a JSON string. None for a value that text shows less than five characters
+// of: U+FFFD stands for any byte, and the rest would match unrelated text.
+func recordedForms(v string) []string {
+	text := valuecodec.ValidText(v)
+	if text == v || utf8.RuneCountInString(text)-strings.Count(text, string(utf8.RuneError)) < 5 {
+		return nil
+	}
+	return append([]string{text}, jsonBodies(text)...)
 }
 
 // tryDecode attempts to interpret tok as base64 (std/url, padded or

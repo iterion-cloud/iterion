@@ -46,7 +46,7 @@ func (e *Engine) processConvergence(rs *runState, convergenceNodeID string, resu
 		if r.err != nil {
 			failedBranches = append(failedBranches, map[string]any{
 				"branch_id": r.branchID,
-				"error":     r.err.Error(),
+				"error":     rs.values.text(r.err.Error()),
 			})
 		}
 	}

@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/iterion-cloud/iterion/pkg/textclip"
 )
 
 const (
@@ -74,9 +76,7 @@ func LoadAutoMemorySectionAt(dir string) string {
 	content := "(empty — no memory recorded yet)"
 	if data, err := os.ReadFile(filepath.Join(dir, autoMemoryFile)); err == nil {
 		text := strings.TrimSpace(string(data))
-		if len(text) > autoMemoryMaxBytes {
-			text = text[:autoMemoryMaxBytes] + "\n... (truncated — read the full file if needed)"
-		}
+		text = textclip.Clip(text, autoMemoryMaxBytes, "\n... (truncated — read the full file if needed)")
 		if text != "" {
 			content = text
 		}

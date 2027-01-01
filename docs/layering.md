@@ -144,7 +144,7 @@ itself checks. The ten are three families, not ten decisions:
 - `pkg/dsl/ir` → five `pkg/backend/*` packages: the IR validates a `.bot`
   against what the chosen backend can do, and reads the capability
   vocabulary where it is defined rather than keeping a second copy. All
-  five are leaves (1 to 3 module packages each). The two that were not —
+  five are leaves (1 to 4 module packages each). The two that were not —
   `automemory` and `boardops`, 10 and 43 module packages — were resolved by
   iterion#2857 with no second list: the IR reads the registry's
   auto-memory cell itself (the one cell `automemory.SupportsBackend`

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/recordcodec"
+	"github.com/iterion-cloud/iterion/pkg/valuecodec"
 )
 
 type eventRecordCodec struct{ *recordcodec.Plan }
@@ -43,7 +44,7 @@ func (p eventRecordCodec) decodeEvent(ctx context.Context, raw []byte, dst any, 
 	if err := decode(ctx, raw, &tmp); err != nil {
 		return err
 	}
-	v, err := profileEvent(ctx, tmp)
+	v, err := profileEventControl(ctx, tmp)
 	if err != nil {
 		return err
 	}
@@ -53,21 +54,42 @@ func (p eventRecordCodec) decodeEvent(ctx context.Context, raw []byte, dst any, 
 	*dest = v
 	return nil
 }
+
+// profileEvent is src as an exact record holds it: every string and key of its
+// Data the text encoding/json writes for it (valuecodec.ValidTextValue), then
+// its control value profiled. An event quotes what tools printed, whatever its
+// bytes, and is never refused for them. The caller's Data is not changed.
+//
+// Two texts are no producer's. An attempt the store hands over is a struct: its
+// text stays as given, and the codec checks it. The event's own fields are
+// identifiers, of the workflow, whose source is UTF-8, and of the store.
 func profileEvent(ctx context.Context, src any) (Event, error) {
-	if err := ctx.Err(); err != nil {
+	e, err := eventSource(src)
+	if err != nil {
 		return Event{}, err
 	}
-	var e Event
+	e.Data, _ = valuecodec.ValidTextValue(e.Data).(map[string]any)
+	return profileEventControl(ctx, e)
+}
+
+func eventSource(src any) (Event, error) {
 	switch v := src.(type) {
 	case Event:
-		e = v
+		return v, nil
 	case *Event:
 		if v == nil {
-			return e, fmt.Errorf("%w: nil event", recordcodec.ErrInvalidRecord)
+			return Event{}, fmt.Errorf("%w: nil event", recordcodec.ErrInvalidRecord)
 		}
-		e = *v
-	default:
-		return e, fmt.Errorf("%w: wrong event source", recordcodec.ErrInvalidRecord)
+		return *v, nil
+	}
+	return Event{}, fmt.Errorf("%w: wrong event source", recordcodec.ErrInvalidRecord)
+}
+
+// profileEventControl reads the one value of e's Data the store owns, an
+// artifact's written_at or an attempt, as decoded JSON.
+func profileEventControl(ctx context.Context, e Event) (Event, error) {
+	if err := ctx.Err(); err != nil {
+		return Event{}, err
 	}
 	key := ""
 	switch e.Type {

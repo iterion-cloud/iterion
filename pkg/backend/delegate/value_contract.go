@@ -18,9 +18,11 @@ import (
 // stdout, claw's answer, the sandboxed runner's result and relays — decodes
 // through valuecodec.DecodeJSON: a number keeps its lexeme and its integer
 // range (json.Number), and a JSON text the exact reading cannot hold (a
-// repeated key, invalid Unicode) is refused (ErrExactValueRefused). The
-// legacy contract (format 1) is the reading a run has always had. The zero
-// value is legacy.
+// repeated key, invalid Unicode) is refused (ErrExactValueRefused). What a
+// program printed is bytes before it is text: a byte that is no UTF-8 reads
+// there as U+FFFD, as in a legacy run, and refuses nothing (DecodePrinted,
+// Text). The legacy contract (format 1) is the reading a run has always had.
+// The zero value is legacy.
 //
 // It is derived at each model executor entry the runtime calls — a node's
 // execution, a review gate's companion, an interaction model's answers
@@ -120,6 +122,35 @@ func (c ValueContract) DecodeObject(ctx context.Context, data []byte) (object ma
 		}
 		return object, true, nil
 	}
+	return exactObject(ctx, data, valuecodec.DecodeJSON)
+}
+
+// DecodePrinted is DecodeObject for what a program printed, which is bytes
+// before it is text. Under the exact contract a byte that starts no UTF-8
+// sequence reads as U+FFFD, as the legacy reading has it, and refuses nothing
+// (valuecodec.DecodeJSONText). Under the legacy contract it is DecodeObject.
+func (c ValueContract) DecodePrinted(ctx context.Context, stdout []byte) (object map[string]any, ok bool, err error) {
+	if !c.exact {
+		return c.DecodeObject(ctx, stdout)
+	}
+	return exactObject(ctx, stdout, valuecodec.DecodeJSONText)
+}
+
+// Text is s as a run under c holds it. A legacy run holds its bytes. An Exact
+// run's records hold UTF-8 only, so it holds the text a legacy record reads
+// back: each byte that starts no UTF-8 sequence is U+FFFD
+// (valuecodec.ValidText). A value whose text starts as bytes is read here
+// where it enters the run, so the live value and every record agree.
+func (c ValueContract) Text(s string) string {
+	if !c.exact {
+		return s
+	}
+	return valuecodec.ValidText(s)
+}
+
+// exactObject is the exact arm of DecodeObject and DecodePrinted, which differ
+// by decode alone.
+func exactObject(ctx context.Context, data []byte, decode func(context.Context, []byte) (any, error)) (object map[string]any, ok bool, err error) {
 	if !json.Valid(data) {
 		return nil, false, nil
 	}
@@ -127,7 +158,7 @@ func (c ValueContract) DecodeObject(ctx context.Context, data []byte) (object ma
 	if kind := bytes.TrimLeft(data, " \t\r\n")[0]; kind != '{' && kind != 'n' {
 		return nil, false, nil
 	}
-	value, err := valuecodec.DecodeJSON(ctx, data)
+	value, err := decode(ctx, data)
 	if err != nil {
 		if cerr := ctx.Err(); cerr != nil {
 			return nil, false, cerr

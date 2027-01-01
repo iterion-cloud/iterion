@@ -3,6 +3,8 @@ package permission
 import (
 	"fmt"
 	"strings"
+
+	"github.com/iterion-cloud/iterion/pkg/textclip"
 )
 
 // DenyMessage is the tool_result text shown to the MODEL when a call is
@@ -173,10 +175,5 @@ func grantArg(toolName string, input map[string]any) string {
 // human/model messages (the command, path, url, …). It is display-only and
 // must never feed an authorization rule.
 func briefArg(toolName string, input map[string]any) string {
-	s := grantArg(toolName, input)
-	const max = 200
-	if len(s) > max {
-		s = s[:max] + "…"
-	}
-	return s
+	return textclip.Clip(grantArg(toolName, input), 200, "…")
 }

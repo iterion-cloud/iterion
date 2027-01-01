@@ -42,6 +42,13 @@ func (e *Engine) resolveFileAnswers(ctx context.Context, runID string, answers m
 	if e == nil || len(answers) == 0 || e.store == nil {
 		return
 	}
+	values, err := runValueContract(ctx, runID)
+	if err != nil {
+		if e.logger != nil {
+			e.logger.Warn("runtime: resolve file answers: value contract of run %s: %v", runID, err)
+		}
+		return
+	}
 	// Single store round-trip, indexed by name: an answer may carry
 	// several files, and each would otherwise re-list.
 	var byName map[string]store.AttachmentRecord
@@ -73,7 +80,7 @@ func (e *Engine) resolveFileAnswers(ctx context.Context, runID string, answers m
 			return
 		}
 		if p := e.attachmentPath(rec); p != "" {
-			desc["path"] = p
+			desc["path"] = values.text(p)
 		}
 	})
 }

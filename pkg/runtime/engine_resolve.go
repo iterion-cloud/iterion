@@ -590,7 +590,7 @@ func (e *Engine) resolveRef(ref *ir.Ref, sc resolveScope) any {
 		}
 		switch sub {
 		case "path":
-			return info.Path
+			return sc.rs.values.text(info.Path)
 		case "url":
 			// An unsigned URL is not a value: resolve to nil (renders
 			// empty) rather than splicing an empty string, exactly as the

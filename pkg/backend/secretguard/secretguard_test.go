@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/iterion-cloud/iterion/pkg/valuecodec"
 )
 
 const (
@@ -789,6 +791,35 @@ func TestANonUTF8SecretNeverPanics(t *testing.T) {
 	g := New([]Secret{{Name: "RAW", Value: value}}, DefaultConfig())
 	if got := g.Unmaterialize("x " + value + " y"); got != "x __ITERION_SECRET_RAW__ y" {
 		t.Fatalf("Unmaterialize = %q", got)
+	}
+}
+
+// A value that is not UTF-8 is recognised in the text a record holds of it,
+// each such byte U+FFFD: an Exact run's outputs hold no other, and a legacy
+// run's come back so from their records. A value that text shows next to
+// nothing of is not searched there: it would match any broken text.
+func TestANonUTF8SecretIsRecognisedInTheTextARecordHolds(t *testing.T) {
+	const value = "tok-\xff\xfe-\"9f8e\"7d6c5b4a\n"
+	const bytesOnly = "\xff\xfe\xfd\xfcab\xfb\xfa"
+	g := New([]Secret{{Name: "RAW", Value: value}, {Name: "BIN", Value: bytesOnly}}, DefaultConfig())
+	for _, held := range []string{value, strings.TrimSpace(value)} {
+		text := valuecodec.ValidText("x " + held + " y")
+		if got := g.Redact(text); strings.Contains(got, "9f8e") || !strings.Contains(got, "__ITERION_SECRET_RAW__") {
+			t.Errorf("Redact(%q) = %q, want the placeholder", text, got)
+		}
+		quoted, err := json.Marshal(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := g.Redact(string(quoted)); strings.Contains(got, "9f8e") {
+			t.Errorf("Redact(%s) = %q, want the placeholder", quoted, got)
+		}
+	}
+	if got := g.Redact("x " + bytesOnly + " y"); got != "x __ITERION_SECRET_BIN__ y" {
+		t.Fatalf("scenario broken: Redact = %q", got)
+	}
+	if text := valuecodec.ValidText(bytesOnly); g.Redact(text) != text {
+		t.Errorf("Redact(%q) = %q: the text of a value that is mostly not text is no secret", text, g.Redact(text))
 	}
 }
 

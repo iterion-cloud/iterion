@@ -1406,7 +1406,7 @@ func (b *ClawBackend) Execute(ctx context.Context, task delegate.Task) (result d
 	}
 	if gwRoute.Gateway() {
 		res.GatewaySpec = gatewaySpecRecord(gwResolved)
-		res.Output = stampGatewaySpec(res.Output, gwResolved)
+		res.Output = stampGatewaySpec(ctx, res.Output, gwResolved)
 		if gwResolved.Known() && gwResolved.Spec.ContextWindow > 0 && res.ContextWindow == 0 {
 			res.ContextWindow = gwResolved.Spec.ContextWindow
 		}

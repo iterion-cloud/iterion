@@ -10,6 +10,7 @@ import (
 
 	"github.com/iterion-cloud/iterion/internal/enginefixture"
 	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
@@ -167,35 +168,11 @@ func runNumericContract(t *testing.T, s store.RunStore, runID string, opts []Eng
 		})
 	}
 	runner := func(ctx context.Context, req SubbotRequest) (map[string]any, error) {
-		childID := req.ParentRunID + "-child"
-		var mu sync.Mutex
-		var last map[string]any
-		childOpts := append(slices.Clone(opts),
-			WithParentRunID(req.ParentRunID),
-			WithParentNodeID(req.NodeID),
-			WithOnNodeFinished(func(_ context.Context, _, _ string, out map[string]any) {
-				mu.Lock()
-				defer mu.Unlock()
-				last = out
-			}),
-		)
-		launch, err := LaunchPreimageOf(ctx, childWf, s, store.Run{ID: childID, ParentRunID: req.ParentRunID, Inputs: req.Vars, Status: store.RunStatusRunning}, childOpts...)
-		if err != nil {
-			return nil, fmt.Errorf("child launch preimage: %w", err)
-		}
-		inv, err := store.PrepareRunInvocation(model.WithoutOutputCorrectionOwnership(model.WithExecutionUsageCollector(ctx, nil)), s, store.LaunchBirthInvocation{Preimage: launch})
-		if err != nil {
-			return nil, fmt.Errorf("child birth: %w", err)
-		}
-		if err := New(childWf, s, exec, childOpts...).RunPrepared(inv.Context, childID, req.Vars, inv); err != nil {
-			return nil, fmt.Errorf("child run: %w", err)
-		}
-		mu.Lock()
-		defer mu.Unlock()
+		out, err := runChild(ctx, s, exec, childWf, req, opts)
 		tr.mu.Lock()
-		tr.child = last
-		tr.mu.Unlock()
-		return last, nil
+		defer tr.mu.Unlock()
+		tr.child = out
+		return out, err
 	}
 	engineOpts := append(slices.Clone(opts), WithSubbotRunner(runner), WithOnNodeFinished(tr.recordFinished))
 	if err := New(wf, s, exec, engineOpts...).Run(ctx, runID, numericContractLaunch()); !errors.Is(err, ErrRunPaused) {
@@ -212,6 +189,37 @@ func runNumericContract(t *testing.T, s store.RunStore, runID string, opts []Eng
 		t.Fatalf("the resume of %s: %v", runID, err)
 	}
 	return tr
+}
+
+// runChild runs childWf as the child a sub-bot node asked for, born from its own
+// launch preimage as a launcher's child is, and returns its last node's output.
+func runChild(ctx context.Context, s store.RunStore, exec NodeExecutor, childWf *ir.Workflow, req SubbotRequest, opts []EngineOption) (map[string]any, error) {
+	childID := req.ParentRunID + "-child"
+	var mu sync.Mutex
+	var last map[string]any
+	childOpts := append(slices.Clone(opts),
+		WithParentRunID(req.ParentRunID),
+		WithParentNodeID(req.NodeID),
+		WithOnNodeFinished(func(_ context.Context, _, _ string, out map[string]any) {
+			mu.Lock()
+			defer mu.Unlock()
+			last = out
+		}),
+	)
+	launch, err := LaunchPreimageOf(ctx, childWf, s, store.Run{ID: childID, ParentRunID: req.ParentRunID, Inputs: req.Vars, Status: store.RunStatusRunning}, childOpts...)
+	if err != nil {
+		return nil, fmt.Errorf("child launch preimage: %w", err)
+	}
+	inv, err := store.PrepareRunInvocation(model.WithoutOutputCorrectionOwnership(model.WithExecutionUsageCollector(ctx, nil)), s, store.LaunchBirthInvocation{Preimage: launch})
+	if err != nil {
+		return nil, fmt.Errorf("child birth: %w", err)
+	}
+	if err := New(childWf, s, exec, childOpts...).RunPrepared(inv.Context, childID, req.Vars, inv); err != nil {
+		return nil, fmt.Errorf("child run: %w", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	return last, nil
 }
 
 // numericContractOptions is the option set of every engine of the run: a

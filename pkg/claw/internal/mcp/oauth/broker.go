@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/iterion-cloud/iterion/pkg/textclip"
 )
 
 // ServerConfig is the per-server OAuth context the broker needs to drive
@@ -472,11 +474,7 @@ func (b *Broker) postTokenForm(ctx context.Context, tokenURL string, form url.Va
 		// Some servers return form-encoded responses on error. We
 		// don't bother decoding those — the status line is enough.
 		if resp.StatusCode >= 400 {
-			snippet := string(body)
-			if len(snippet) > 256 {
-				snippet = snippet[:256] + "…"
-			}
-			return Token{}, fmt.Errorf("oauth token: %s returned %d: %s", tokenURL, resp.StatusCode, snippet)
+			return Token{}, fmt.Errorf("oauth token: %s returned %d: %s", tokenURL, resp.StatusCode, textclip.Clip(string(body), 256, "…"))
 		}
 		return Token{}, fmt.Errorf("oauth token: decode response: %w", jsonErr)
 	}

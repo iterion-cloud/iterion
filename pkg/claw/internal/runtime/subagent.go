@@ -11,6 +11,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/claw/internal/api"
 	"github.com/iterion-cloud/iterion/pkg/claw/internal/runtime/task"
 	"github.com/iterion-cloud/iterion/pkg/claw/internal/tools"
+	"github.com/iterion-cloud/iterion/pkg/textclip"
 )
 
 // Runtime-defined subagents: the model (or an embedder) can define a named
@@ -283,10 +284,7 @@ func (loop *ConversationLoop) runSubagent(taskID string, spec *tools.AgentSpec, 
 		loop.storeSubagentStructured(taskID, payload)
 	}
 
-	transcript := out.String()
-	if len(transcript) > subagentOutputCap {
-		transcript = transcript[:subagentOutputCap] + "\n… [output truncated]"
-	}
+	transcript := textclip.Clip(out.String(), subagentOutputCap, "\n… [output truncated]")
 	if appendErr := loop.TaskRegistry.AppendOutput(taskID, transcript); appendErr != nil {
 		err = appendErr
 	}

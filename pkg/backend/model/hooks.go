@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/iterion-cloud/iterion/pkg/backend/cost"
 	"github.com/iterion-cloud/iterion/pkg/backend/credroute"
@@ -25,6 +26,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/backend/tooldisplay"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/textclip"
 )
 
 // redactingEmitter wraps an EventEmitter and scrubs secret values from
@@ -212,7 +214,10 @@ func persistToolPayload(ctx context.Context, guard *secretguard.Guard, blobSink 
 		data[key+"_size"] = len(content)
 		return
 	}
-	data[key+"_preview"] = string(content[:toolInlineThreshold])
+	// The preview ends on a character: the window holds the one that straddles
+	// the threshold.
+	window := content[:min(len(content), toolInlineThreshold+utf8.UTFMax)]
+	data[key+"_preview"] = textclip.Clip(string(window), toolInlineThreshold, "")
 	data[key+"_size"] = size
 	data[key+"_ref"] = blobKey
 }

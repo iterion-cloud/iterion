@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // fakeAuthServer simulates the authorization endpoint. The handler
@@ -393,6 +394,21 @@ func TestBroker_TokenEndpointRejectsWithGarbageBody(t *testing.T) {
 	_, err := b.postTokenForm(context.Background(), tokSrv.URL, form)
 	if err == nil || !strings.Contains(err.Error(), "500") {
 		t.Errorf("expected error mentioning 500, got %v", err)
+	}
+}
+
+// The body an error quotes is cut on a character, wherever its bound falls.
+func TestBroker_TokenEndpointQuotesWholeCharacters(t *testing.T) {
+	for shift := range utf8.UTFMax {
+		tokSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(strings.Repeat("a", shift) + strings.Repeat("😀", 100)))
+		}))
+		_, err := NewBroker(WithHTTPClient(tokSrv.Client())).postTokenForm(context.Background(), tokSrv.URL, url.Values{})
+		tokSrv.Close()
+		if err == nil || !strings.HasSuffix(err.Error(), "😀…") {
+			t.Errorf("shift %d: the error ends inside a character: %q", shift, err)
+		}
 	}
 }
 

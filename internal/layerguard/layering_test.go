@@ -128,7 +128,7 @@ var allowExceptions = map[string]string{
 	// reads the capability vocabulary where it is defined instead of keeping
 	// a second copy of it (AGENTS.md: never a second list). Each package
 	// below is vocabulary — constants, Parse, Offers — never an executor,
-	// and the five leaves carry 1 to 3 module packages each. The two that
+	// and the five leaves carry 1 to 4 module packages each. The two that
 	// once broke that shape — automemory.SupportsBackend (10 packages) and
 	// the seven boardops.CapBoard* constants (43) — were resolved by
 	// iterion#2857: the IR reads the registry's auto-memory cell directly
@@ -138,7 +138,7 @@ var allowExceptions = map[string]string{
 	// family, which boardops re-exports.
 	"pkg/dsl/ir -> pkg/backend/backendcaps": "capability-aware validation: validate_provider/command/fallbacks/async_backend/sandbox_image_presence refuse a .bot asking a backend for what the registry says it cannot do — validate_nodes also reads its auto-memory cell here (leaf: 1 module package)",
 	"pkg/dsl/ir -> pkg/backend/toolcatalog": "validate_tools/fallbacks/permission_rules resolve tool names against THE catalogue, never a second list (leaf: 2 module packages)",
-	"pkg/dsl/ir -> pkg/backend/permission":  "validate_permission_rules parses a rule with the permission grammar that enforces it (leaf: 3 module packages)",
+	"pkg/dsl/ir -> pkg/backend/permission":  "validate_permission_rules parses a rule with the permission grammar that enforces it (leaf: 4 module packages)",
 	"pkg/dsl/ir -> pkg/backend/modelroute":  "validate_gateway/nodes decide gateway shape with modelroute.Parse, the one reader of a model reference (leaf: 1 module package)",
 	"pkg/dsl/ir -> pkg/backend/ambient":     "validate_nodes names the backends that honour an ambient-context policy from ambient.SupportOf, the measurement's source (leaf: 1 module package)",
 

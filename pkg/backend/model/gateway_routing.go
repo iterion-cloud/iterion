@@ -201,14 +201,28 @@ func gatewaySpecRecord(resolved compatgw.Resolved) json.RawMessage {
 // downstream (stampDelegateOutputMeta), so the caller also carries the
 // record on Result.GatewaySpec — this stamp is what the backend's own
 // return value shows. Nil-safe.
-func stampGatewaySpec(output map[string]any, resolved compatgw.Resolved) map[string]any {
+func stampGatewaySpec(ctx context.Context, output map[string]any, resolved compatgw.Resolved) map[string]any {
 	if output == nil {
 		return output
 	}
 	if raw := gatewaySpecRecord(resolved); len(raw) > 0 {
-		output["_gateway_spec"] = raw
+		output["_gateway_spec"] = gatewaySpecValue(delegate.ValueContractFrom(ctx), raw)
 	}
 	return output
+}
+
+// gatewaySpecValue is a gatewaySpecRecord as a node output holds it: a JSON
+// object decoded under the run's value contract, so an expression reads its
+// numbers as it reads any other output's, before a resume and after. The bytes
+// themselves are not an output value: the exact value format refuses them, and
+// Mongo stores them as a binary no reader decodes. A record that is not JSON
+// stays readable as its own text.
+func gatewaySpecValue(values delegate.ValueContract, raw json.RawMessage) any {
+	spec, err := values.DecodeValue(context.Background(), raw)
+	if err != nil {
+		return string(raw)
+	}
+	return spec
 }
 
 // gatewayOutputBudget is a gateway route's max_tokens when the node sets

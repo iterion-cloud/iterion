@@ -793,6 +793,7 @@ func (e *Engine) pauseBranchAtHuman(parent, branchRS *runState, branchID, nodeID
 		}
 		questions[delegate.QueuedOperatorMessagesKey] = queuedTexts
 	}
+	questions = branchRS.values.texts(questions)
 	executionCounters := branchIterationCounters(branchRS)
 	scopeID := base64.RawURLEncoding.EncodeToString([]byte(branchID + ";" + branchCounterPath(executionCounters)))
 	interactionID := e.interactionIDForPause(parent.runID, nodeID, executionCounters) + "_branch_" + scopeID

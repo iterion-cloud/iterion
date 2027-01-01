@@ -9,6 +9,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/backend/secretguard"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/valuecodec"
 )
 
 const answersKey = "hk-live-9f8e7d6c5b4a3210-FAKE"
@@ -94,6 +95,52 @@ func TestAReviewGatesRecordedVerdictIsScrubbedInTheEventLog(t *testing.T) {
 	}
 	if b, _ := json.Marshal(it.Answers); !strings.Contains(string(b), answersKey) {
 		t.Errorf("the interaction lost the verdict as given: %s", b)
+	}
+}
+
+// A review gate's dialogue reaches the event log whole and scrubbed, like the
+// instructions beside it, and the interaction keeps it as said. What the
+// engine hands the store is plain JSON, whether or not there was a value to
+// scrub: the exact value format refuses the dialogue's own Go type.
+func TestAReviewGatesDialogueIsScrubbedInTheEventLog(t *testing.T) {
+	for _, c := range []struct{ name, said string }{
+		{"quoting-a-secret", "rotate " + answersKey},
+		{"clean", "looks fine"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := context.Background()
+			e, s := newScrubbingEngine(t, c.name)
+			e.onEvent = func(ev store.Event) {
+				if _, err := valuecodec.EncodeValue(ctx, ev.Data); err != nil {
+					t.Errorf("the exact value format refuses %s: %v", ev.Type, err)
+				}
+			}
+			rs := e.newRunState(c.name, nil)
+			rs.ctx = ctx
+			hn, _ := e.workflow.Nodes["gate"].(*ir.HumanNode)
+			turns := []store.InteractionTurn{
+				{Role: "companion", Content: c.said, Verdict: map[string]any{"blockers": []any{c.said}}},
+				{Role: "human", Content: c.said + "?"},
+			}
+			if err := e.pauseReviewGate(rs, "gate", hn, map[string]any{"message": c.said}, turns); err != nil {
+				t.Fatal(err)
+			}
+			for _, ev := range eventsOfType(t, s, c.name, store.EventHumanInputRequested) {
+				if strings.Contains(ev, answersKey) {
+					t.Errorf("human_input_requested carries the value: %s", ev)
+				}
+				if strings.Count(ev, `"role"`) != len(turns) {
+					t.Errorf("human_input_requested lost the dialogue: %s", ev)
+				}
+			}
+			it, err := s.LoadInteraction(ctx, c.name, c.name+"_gate")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(it.Turns) != len(turns) || it.Turns[0].Content != c.said {
+				t.Errorf("the interaction lost the dialogue as said: %+v", it.Turns)
+			}
+		})
 	}
 }
 

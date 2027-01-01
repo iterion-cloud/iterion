@@ -9,6 +9,7 @@ import (
 
 	"github.com/iterion-cloud/iterion/pkg/claw/internal/api"
 	"github.com/iterion-cloud/iterion/pkg/claw/internal/apikit"
+	"github.com/iterion-cloud/iterion/pkg/textclip"
 )
 
 // --- promptInjector interface (code_cmds.go) ---
@@ -134,10 +135,8 @@ func (a *LoopAdapter) ListThemes() []string {
 	return []string{"dark", "light", "monokai", "solarized"}
 }
 
-// truncate shortens a string to maxLen, appending "..." if truncated.
+// truncate shortens a string to maxLen bytes at most, on a character, appending
+// "..." if truncated.
 func truncate(s string, maxLen int) string {
-	if len(s) <= maxLen {
-		return s
-	}
-	return s[:maxLen] + "..."
+	return textclip.Clip(s, maxLen, "...")
 }

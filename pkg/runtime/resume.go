@@ -241,6 +241,12 @@ func (e *Engine) ResumeWithHostInputs(ctx context.Context, runID string, answers
 	if err := CheckModelEffectReplay(r); err != nil {
 		return err
 	}
+	// The one entry of an operator's answers, whichever pause they answer.
+	values, err := runValueContract(ctx, runID)
+	if err != nil {
+		return err
+	}
+	answers, hostInputs = values.texts(answers), values.texts(hostInputs)
 	// Every step below acts on this document, and the claim is anchored to
 	// it: the check a surface handed over (WithResumeRunCheck) judges it
 	// here, so a successor recreated under the ID is refused before
@@ -5284,6 +5290,7 @@ func (e *Engine) doPause(rs *runState, nodeID string, questions map[string]any, 
 	if len(info.BackendPermissionInput) != 0 {
 		questions[permission.ApprovalInteractionKey] = interactionID
 	}
+	questions = rs.values.texts(questions)
 	interaction := &store.Interaction{
 		ID:          interactionID,
 		RunID:       rs.runID,

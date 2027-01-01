@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/iterion-cloud/iterion/pkg/claw/internal/api"
+	"github.com/iterion-cloud/iterion/pkg/textclip"
 )
 
 // Compaction continuation constants (matching Rust compact.rs).
@@ -192,22 +193,13 @@ func buildTranscript(messages []api.Message) string {
 		for _, cb := range msg.Content {
 			switch cb.Type {
 			case "text":
-				if len(cb.Text) > 1000 {
-					sb.WriteString(cb.Text[:1000])
-					sb.WriteString("... [truncated]\n")
-				} else {
-					sb.WriteString(cb.Text)
-					sb.WriteString("\n")
-				}
+				sb.WriteString(textclip.Clip(cb.Text, 1000, "... [truncated]"))
+				sb.WriteString("\n")
 			case "tool_use":
 				fmt.Fprintf(&sb, "[Tool call: %s]\n", cb.Name)
 			case "tool_result":
 				for _, inner := range cb.Content {
-					if len(inner.Text) > 300 {
-						fmt.Fprintf(&sb, "[Tool result: %s... (truncated)]\n", inner.Text[:300])
-					} else {
-						fmt.Fprintf(&sb, "[Tool result: %s]\n", inner.Text)
-					}
+					fmt.Fprintf(&sb, "[Tool result: %s]\n", textclip.Clip(inner.Text, 300, "... (truncated)"))
 				}
 			}
 		}

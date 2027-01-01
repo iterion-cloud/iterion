@@ -10,6 +10,7 @@ import (
 	"unicode"
 
 	"github.com/iterion-cloud/iterion/pkg/claw/internal/api"
+	"github.com/iterion-cloud/iterion/pkg/textclip"
 )
 
 // semantic_search ranks code chunks by vocabulary relevance to a natural-
@@ -327,8 +328,5 @@ func looksBinary(data []byte) bool {
 }
 
 func excerptLine(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "…"
+	return textclip.Clip(s, n, "…")
 }

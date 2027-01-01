@@ -130,8 +130,8 @@ mode, the dry run's passes (`pkg/dryrun`), the queue's v36 emission and
 HTTP ingress (P11b, P12), the
 CLI's `--answers-file` read through
 `encoding/json`, and an action node's connector answer past its numbers: a
-repeated key keeps its last value and invalid UTF-8 is replaced
-(`exec.decodePreciseJSON`), where the exact reading refuses both.
+repeated key keeps its last value (`exec.decodePreciseJSON`), where the
+exact reading refuses it.
 
 Witnesses: `TestExactRunKeepsEveryNumberExact` and
 `TestExactRunFailsOnAWhenItCannotComputeExactly` (tagged, real Exact runs

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/iterion-cloud/iterion/pkg/claw/internal/config"
+	"github.com/iterion-cloud/iterion/pkg/textclip"
 )
 
 const (
@@ -430,9 +431,7 @@ func LoadMemory(workDir string, opts MemoryOptions) (string, map[string]int64) {
 		if remaining <= 0 {
 			break
 		}
-		if len(section) > remaining {
-			section = section[:remaining] + "\n... (truncated)"
-		}
+		section = textclip.Clip(section, remaining, "\n... (truncated)")
 		parts = append(parts, section)
 		totalBytes += len(section)
 	}

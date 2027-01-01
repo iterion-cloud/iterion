@@ -321,7 +321,7 @@ func (e *ClawExecutor) deliverToolNodeFiles(nodeID, output string) error {
 }
 
 // readToolNodeOutput parses stdout as a JSON object under the value contract
-// ctx carries (delegate.ValueContract.DecodeObject); stdout that is no JSON
+// ctx carries (delegate.ValueContract.DecodePrinted); stdout that is no JSON
 // object wraps `fallback` under the conventional `result` key. The two
 // arguments differ across call sites: the registry-tool path passes the raw
 // stdout for both (preserving any trailing newline in the fallback), while
@@ -331,10 +331,12 @@ func (e *ClawExecutor) deliverToolNodeFiles(nodeID, output string) error {
 // attempt.
 //
 // Under the legacy contract it is the json.Unmarshal reading a tool node has
-// always had. Under the exact contract (an Exact run, ADR-181 P9b) a number
-// keeps its lexeme and its integer range, and a JSON object the exact
-// reading cannot hold (a repeated key, invalid Unicode) is refused
-// (delegate.ErrExactValueRefused) rather than wrapped as text.
+// always had, and the wrapped text keeps its bytes. Under the exact contract
+// (an Exact run, ADR-181 P9b) a number keeps its lexeme and its integer
+// range, and a JSON object the exact reading cannot hold (a repeated key, an
+// escape that names no character) is refused (delegate.ErrExactValueRefused)
+// rather than wrapped as text. A byte that is no UTF-8 is read as U+FFFD, in
+// the object as in the wrapped text: a tool prints what it likes.
 //
 // wrapped reports WHICH of the two shapes came back: stdout did not parse
 // and the map is the `result` text wrapper. A caller that knows the drain of
@@ -345,12 +347,13 @@ func (e *ClawExecutor) deliverToolNodeFiles(nodeID, output string) error {
 // where they happen to parse are published unmarked, and
 // [toolNodeDrainCutKey] names that hole.
 func readToolNodeOutput(ctx context.Context, stdout, fallback string) (output map[string]any, wrapped bool, err error) {
-	object, ok, err := delegate.ValueContractFrom(ctx).DecodeObject(ctx, []byte(stdout))
+	values := delegate.ValueContractFrom(ctx)
+	object, ok, err := values.DecodePrinted(ctx, []byte(stdout))
 	if err != nil {
 		return nil, false, fmt.Errorf("stdout: %w", err)
 	}
 	if !ok {
-		return map[string]any{"result": fallback}, true, nil
+		return map[string]any{"result": values.Text(fallback)}, true, nil
 	}
 	return object, false, nil
 }
@@ -595,7 +598,7 @@ func (e *ClawExecutor) runToolNodeCore(
 		}
 		// A failed recipe's verdict is its failure: its stdout is carried as
 		// the text it printed, no number read from it.
-		output, wrapped = map[string]any{"result": strings.TrimSpace(outputStr)}, true
+		output, wrapped = map[string]any{"result": delegate.ValueContractFrom(ctx).Text(strings.TrimSpace(outputStr))}, true
 	}
 	if drainCut && wrapped {
 		// The success and the bytes stand — the verdict is the exit status

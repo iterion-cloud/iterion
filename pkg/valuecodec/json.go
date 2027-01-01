@@ -23,7 +23,28 @@ var ErrInvalidJSON = errors.New("invalid exact JSON")
 // The standard token decoder retains ownership of syntax; containers are built
 // iteratively without imposing an additional nesting limit.
 func DecodeJSON(ctx context.Context, data []byte) (any, error) {
-	if err := checkJSONUnicode(ctx, data); err != nil {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !utf8.Valid(data) {
+		return nil, fmt.Errorf("%w: invalid UTF-8", ErrInvalidJSON)
+	}
+	return decodeJSON(ctx, data, false)
+}
+
+// DecodeJSONText is DecodeJSON for JSON a program printed, which is bytes
+// before it is text: a byte that starts no UTF-8 sequence reads as U+FFFD, as
+// encoding/json reads it (ValidText), and of the names this reading alone
+// makes equal, the last holds the value, as there. A name repeated as given and
+// an escape that names no character are refused, as DecodeJSON refuses them.
+func DecodeJSONText(ctx context.Context, data []byte) (any, error) {
+	return decodeJSON(ctx, data, !utf8.Valid(data))
+}
+
+// decodeJSON is both readings: repaired says data holds a byte the decoder
+// reads as U+FFFD.
+func decodeJSON(ctx context.Context, data []byte, repaired bool) (any, error) {
+	if err := checkJSONEscapes(ctx, data); err != nil {
 		return nil, err
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -34,6 +55,9 @@ func DecodeJSON(ctx context.Context, data []byte) (any, error) {
 		array  []any
 		key    string
 		hasKey bool
+		// names holds the keys of an object of repaired text as given: a key
+		// the reading changed by its own bytes.
+		names map[string]bool
 	}
 	var stack []frame
 	var result any
@@ -62,6 +86,7 @@ func DecodeJSON(ctx context.Context, data []byte) (any, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		start := decoder.InputOffset()
 		token, err := decoder.Token()
 		if err == io.EOF {
 			if !finished || len(stack) != 0 {
@@ -110,7 +135,20 @@ func DecodeJSON(ctx context.Context, data []byte) (any, error) {
 				if !ok {
 					return nil, fmt.Errorf("%w: non-string object key", ErrInvalidJSON)
 				}
-				if _, exists := top.object[key]; exists {
+				_, repeated := top.object[key]
+				if repaired {
+					name := key
+					if given := data[start:decoder.InputOffset()]; !utf8.Valid(given) {
+						name = string(bytes.TrimLeft(given, " \t\r\n,"))
+					}
+					if repeated = top.names[name]; !repeated {
+						if top.names == nil {
+							top.names = make(map[string]bool)
+						}
+						top.names[name] = true
+					}
+				}
+				if repeated {
 					return nil, fmt.Errorf("%w: duplicate object key", ErrInvalidJSON)
 				}
 				top.key, top.hasKey = key, true
@@ -123,13 +161,10 @@ func DecodeJSON(ctx context.Context, data []byte) (any, error) {
 	}
 }
 
-// checkJSONUnicode validates fidelity only; encoding/json owns JSON syntax.
-func checkJSONUnicode(ctx context.Context, data []byte) error {
+// checkJSONEscapes validates fidelity only; encoding/json owns JSON syntax.
+func checkJSONEscapes(ctx context.Context, data []byte) error {
 	if err := ctx.Err(); err != nil {
 		return err
-	}
-	if !utf8.Valid(data) {
-		return fmt.Errorf("%w: invalid UTF-8", ErrInvalidJSON)
 	}
 	inString := false
 	for i := 0; i < len(data); i++ {

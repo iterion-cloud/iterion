@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/iterion-cloud/iterion/pkg/claw/internal/api"
+	"github.com/iterion-cloud/iterion/pkg/textclip"
 )
 
 const (
@@ -214,10 +215,7 @@ func ParseAskUserInput(input map[string]any) (Question, error) {
 			if id == "" || label == "" {
 				return Question{}, fmt.Errorf("ask_user: option %d requires non-empty id and label", i)
 			}
-			if len(label) > askUserMaxOptionLen {
-				label = label[:askUserMaxOptionLen]
-			}
-			q.Options = append(q.Options, Option{ID: id, Label: label})
+			q.Options = append(q.Options, Option{ID: id, Label: textclip.Clip(label, askUserMaxOptionLen, "")})
 		}
 	}
 

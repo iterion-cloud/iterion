@@ -32,7 +32,6 @@ package secretguard
 import (
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -792,46 +791,18 @@ func (g *Guard) DefuseAll(s string) string {
 	return defuse(s, phs)
 }
 
-// DefuseAllValue is DefuseAll over every string of v — leaves and map keys
-// alike, since a key is sent to a model as written — in a deep copy of the
-// shapes structured payloads use (RedactValue's); v itself is never mutated.
-// Keys are read in sorted order, so where two keys defuse to one (a live
-// placeholder beside its own redact-only form) the one that sorts last
-// holds the value, whatever the map's iteration order. Nil-safe.
+// DefuseAllValue is DefuseAll over every string of v, leaves and map keys
+// alike, since a key is sent to a model as written: a copy, whose shapes are
+// RedactValue's; v itself is never mutated. Nil-safe.
 func (g *Guard) DefuseAllValue(v any) any {
-	if g == nil {
+	st := g.load()
+	if st == nil {
 		return v
 	}
-	switch t := v.(type) {
-	case string:
-		return g.DefuseAll(t)
-	case map[string]any:
-		out := make(map[string]any, len(t))
-		for _, k := range slices.Sorted(maps.Keys(t)) {
-			out[g.DefuseAll(k)] = g.DefuseAllValue(t[k])
-		}
-		return out
-	case []any:
-		out := make([]any, len(t))
-		for i, vv := range t {
-			out[i] = g.DefuseAllValue(vv)
-		}
-		return out
-	case []map[string]any:
-		out := make([]map[string]any, len(t))
-		for i, vv := range t {
-			out[i], _ = g.DefuseAllValue(vv).(map[string]any)
-		}
-		return out
-	case []string:
-		out := make([]string, len(t))
-		for i, vv := range t {
-			out[i] = g.DefuseAll(vv)
-		}
-		return out
-	default:
-		return v
-	}
+	return payloadTexts{
+		text: g.DefuseAll, key: g.DefuseAll,
+		idle: len(st.placeholderValue)+len(st.envOnlyValue) == 0,
+	}.value(v)
 }
 
 // resolvesAt reports whether the secret behind ph is granted sink: every
@@ -980,59 +951,38 @@ func (g *Guard) RedactBytes(b []byte) []byte {
 	return []byte(g.Redact(string(b)))
 }
 
-// RedactValue deep-copies v, scrubbing secret values from every string
-// leaf. It handles the concrete shapes structured event/output payloads
-// use (nested maps, []interface{}, []map[string]interface{}, []string);
-// other types pass through unchanged. The returned value never aliases
-// the input's maps/slices, so callers can persist it without mutating
-// live data (node outputs feed downstream nodes and the checkpoint).
+// RedactValue is Redact over every string of v, in a copy: callers persist it
+// while the live value (a node's output) feeds the nodes downstream and the
+// checkpoint. A map key is searched for the known values only, and a field name
+// keeps itself (redactName). The shapes event and output payloads
+// use (payloadTexts.value) keep their type; any other type comes back as its
+// redacted JSON value (payloadTexts.opaque). Nil-safe.
 func (g *Guard) RedactValue(v any) any {
 	if g == nil {
 		return v
 	}
-	switch t := v.(type) {
-	case string:
-		return g.Redact(t)
-	case map[string]any:
-		out := make(map[string]any, len(t))
-		for k, vv := range t {
-			out[k] = g.RedactValue(vv)
-		}
-		return out
-	case []any:
-		out := make([]any, len(t))
-		for i, vv := range t {
-			out[i] = g.RedactValue(vv)
-		}
-		return out
-	case []map[string]any:
-		out := make([]map[string]any, len(t))
-		for i, vv := range t {
-			out[i], _ = g.RedactValue(vv).(map[string]any)
-		}
-		return out
-	case []string:
-		out := make([]string, len(t))
-		for i, vv := range t {
-			out[i] = g.Redact(vv)
-		}
-		return out
-	default:
-		return v
-	}
+	return g.redaction().value(v)
 }
 
-// RedactMap returns a redacted deep copy of m. Nil-safe; never mutates
-// the input.
+// RedactMap returns a redacted deep copy of m (RedactValue). Nil-safe; never
+// mutates the input.
 func (g *Guard) RedactMap(m map[string]any) map[string]any {
 	if g == nil || m == nil {
 		return m
 	}
-	out := make(map[string]any, len(m))
-	for k, v := range m {
-		out[k] = g.RedactValue(v)
+	return g.redaction().object(m)
+}
+
+func (g *Guard) redaction() payloadTexts {
+	known := g.cfg.RedactKnown && g.HasKnownSecrets()
+	p := payloadTexts{
+		text: g.Redact, key: func(k string) string { return k },
+		idle: !known && (!g.cfg.Heuristic || g.det == nil),
 	}
-	return out
+	if known {
+		p.key = g.redactName
+	}
+	return p
 }
 
 // heuristicRedact replaces detector-found secret spans with the marker.

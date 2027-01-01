@@ -19,6 +19,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/claw/internal/tools"
 	"github.com/iterion-cloud/iterion/pkg/claw/internal/usage"
 	"github.com/iterion-cloud/iterion/pkg/claw/plugin"
+	"github.com/iterion-cloud/iterion/pkg/textclip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1210,11 +1211,7 @@ func (loop *ConversationLoop) ExecuteToolQuiet(ctx context.Context, name string,
 
 // summarizeToolInput returns a short human-readable summary of tool inputs.
 func summarizeToolInput(input map[string]any) string {
-	v := permissionSubject(input)
-	if len(v) > 60 {
-		return v[:60] + "..."
-	}
-	return v
+	return textclip.Clip(permissionSubject(input), 60, "...")
 }
 
 // permissionSubject returns the full, untruncated permission-relevant input
@@ -1919,11 +1916,7 @@ func (loop *ConversationLoop) MCPList() string {
 		tools := loop.MCPRegistry.ServerTools(name)
 		fmt.Fprintf(&sb, "Server: %s (%d tools)\n", name, len(tools))
 		for _, t := range tools {
-			desc := t.Description
-			if len(desc) > 60 {
-				desc = desc[:60] + "..."
-			}
-			fmt.Fprintf(&sb, "  - %s: %s\n", t.Name, desc)
+			fmt.Fprintf(&sb, "  - %s: %s\n", t.Name, textclip.Clip(t.Description, 60, "..."))
 		}
 	}
 	return sb.String()

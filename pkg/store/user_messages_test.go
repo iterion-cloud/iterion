@@ -304,20 +304,18 @@ func TestInboxEventForMapping(t *testing.T) {
 	if evt.Data["status"] != "delivered" {
 		t.Errorf("Data[status] = %v (%T), want string \"delivered\"", evt.Data["status"], evt.Data["status"])
 	}
-	if evt.Data["queued_at"] != msg.QueuedAt {
-		t.Errorf("Data[queued_at] = %v, want %v", evt.Data["queued_at"], msg.QueuedAt)
+	if evt.Data["queued_at"] != "2026-06-23T11:00:00Z" {
+		t.Errorf("Data[queued_at] = %v (%T), want the instant's JSON text", evt.Data["queued_at"], evt.Data["queued_at"])
 	}
-	gotDelivered, ok := evt.Data["delivered_at"].(*time.Time)
-	if !ok || gotDelivered == nil || !gotDelivered.Equal(delivered) {
-		t.Errorf("Data[delivered_at] = %v, want %v", evt.Data["delivered_at"], delivered)
+	if evt.Data["delivered_at"] != "2026-06-23T12:00:00Z" {
+		t.Errorf("Data[delivered_at] = %v (%T), want the instant's JSON text", evt.Data["delivered_at"], evt.Data["delivered_at"])
 	}
 	// Unset transition timestamps must still be present as keys so
 	// consumers can distinguish "absent value" from "missing field".
-	if _, present := evt.Data["consumed_at"]; !present {
-		t.Error("Data missing consumed_at key")
-	}
-	if _, present := evt.Data["cancelled_at"]; !present {
-		t.Error("Data missing cancelled_at key")
+	for _, key := range []string{"consumed_at", "cancelled_at"} {
+		if v, present := evt.Data[key]; !present || v != nil {
+			t.Errorf("Data[%s] = %v (present %v), want a nil value under its key", key, v, present)
+		}
 	}
 }
 

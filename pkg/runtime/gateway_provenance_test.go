@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -23,7 +24,8 @@ import (
 // the output's reserved `_` namespace is re-projected from the Result
 // downstream, and `_gateway_spec` rode the map alone). Both generation
 // strategies are walked: plain text and tools+schema, the one the live run
-// failed on. Red when the re-projection drops the gateway stamp.
+// failed on. Red when the re-projection drops the gateway stamp, or hands the
+// nodes downstream another value than the one persisted.
 
 const gwPlainBot = `agent gw:
   backend: claw
@@ -93,7 +95,9 @@ func TestAGatewayNodesProvenanceReachesThePersistedOutput(t *testing.T) {
 			exec := model.NewClawExecutor(reg, wf, model.WithWorkDir(ws), model.WithToolRegistry(tr),
 				model.WithBackendRegistry(br), model.WithDefaultBackend(delegate.BackendClaw))
 			t.Cleanup(func() { _ = exec.Close() })
-			if err := New(wf, s, exec, WithWorkDir(ws), WithSandboxOverride("none")).Run(t.Context(), "gw-run", nil); err != nil {
+			var live map[string]any
+			seen := WithOnNodeFinished(func(_ context.Context, _, _ string, output map[string]any) { live = output })
+			if err := New(wf, s, exec, WithWorkDir(ws), WithSandboxOverride("none"), seen).Run(t.Context(), "gw-run", nil); err != nil {
 				t.Fatalf("scenario broken: %v", err)
 			}
 			lines := eventLinesOfType(t, storeDir, "node_finished")
@@ -114,6 +118,11 @@ func TestAGatewayNodesProvenanceReachesThePersistedOutput(t *testing.T) {
 				spec, _ := json.Marshal(out["_gateway_spec"])
 				if !strings.Contains(string(spec), `"source":"operator"`) {
 					t.Errorf("the persisted node output carries no _gateway_spec provenance: %s", line)
+				}
+				// A when edge reads the live value, and the reloaded one after a
+				// resume: the same object, its numbers of the same type.
+				if got := live["_gateway_spec"]; !reflect.DeepEqual(got, out["_gateway_spec"]) {
+					t.Errorf("the nodes downstream read _gateway_spec as %#v, and as %#v after a resume", got, out["_gateway_spec"])
 				}
 			}
 			if !found {

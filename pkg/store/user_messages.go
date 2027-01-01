@@ -429,10 +429,10 @@ func InboxEventFor(typ EventType, runID string, msg QueuedUserMessage) Event {
 			"id":           msg.ID,
 			"text":         msg.Text,
 			"status":       string(msg.Status),
-			"queued_at":    msg.QueuedAt,
-			"delivered_at": msg.DeliveredAt,
-			"consumed_at":  msg.ConsumedAt,
-			"cancelled_at": msg.CancelledAt,
+			"queued_at":    eventInstant(&msg.QueuedAt),
+			"delivered_at": eventInstant(msg.DeliveredAt),
+			"consumed_at":  eventInstant(msg.ConsumedAt),
+			"cancelled_at": eventInstant(msg.CancelledAt),
 		},
 	}
 }

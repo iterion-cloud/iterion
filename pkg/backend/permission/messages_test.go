@@ -3,6 +3,7 @@ package permission
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestParseAnswer(t *testing.T) {
@@ -114,6 +115,22 @@ func TestDenyMessageMentionsTool(t *testing.T) {
 	for _, want := range []string{"Bash", "denied", "rm -rf"} {
 		if !contains(msg, want) {
 			t.Errorf("DenyMessage missing %q: %s", want, msg)
+		}
+	}
+}
+
+// A long argument is quoted to a whole character: an approval's question goes in
+// the run's record, which holds text.
+func TestAnApprovalQuotesItsArgumentToAWholeCharacter(t *testing.T) {
+	for shift := range utf8.UTFMax {
+		command := strings.Repeat("a", 200-shift) + "é€😀 tail"
+		for name, text := range map[string]string{
+			"the question": AskPrompt("Bash", map[string]any{"command": command}, ""),
+			"the refusal":  DenyMessage("Bash", map[string]any{"command": command}, ""),
+		} {
+			if !utf8.ValidString(text) || !strings.Contains(text, command[:200-shift]) || strings.Contains(text, `\x`) {
+				t.Errorf("shift %d: %s cuts a character: %q", shift, name, text)
+			}
 		}
 	}
 }

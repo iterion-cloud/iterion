@@ -9,6 +9,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 	"github.com/iterion-cloud/iterion/pkg/internal/strutil"
 	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/textclip"
 )
 
 // review.go — the guided review-&-merge gate (interaction: review).
@@ -435,7 +436,8 @@ func (e *Engine) pauseReviewGate(rs *runState, nodeID string, hn *ir.HumanNode, 
 		"merge_strategy": strutil.FirstNonBlank(e.mergeStrategy, hn.MergeStrategy),
 		"merge_into":     strutil.FirstNonBlank(e.mergeInto, hn.MergeInto),
 		"max_turns":      hn.MaxTurns,
-		"turns":          turns, // the full companion↔human thread, for self-contained studio rendering
+		// The full companion↔human thread, for self-contained studio rendering.
+		"turns": store.InteractionTurnsEventData(turns),
 	}
 	if url := e.resolveReviewURL(hn, questions, rs); url != "" {
 		extra["review_url"] = url
@@ -568,7 +570,7 @@ func reviewDiffContext(wtPath, baseRef, headRef string) string {
 	}
 	const maxDiff = 8000
 	if len(body) > maxDiff {
-		body = body[:maxDiff] + "\n… (diff truncated)\n"
+		body = textclip.Clip(body, maxDiff, "\n… (diff truncated)\n")
 	}
 	combined := strings.TrimSpace(stat + "\n\n" + body)
 	return combined

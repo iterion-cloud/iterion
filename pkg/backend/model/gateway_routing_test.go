@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -558,6 +559,29 @@ func TestCompactionConfig_AGatewayRouteSizesFromItsCatalogWindow(t *testing.T) {
 	}
 }
 
+// The record reaches the output decoded, its numbers as the run reads any
+// output's: a lexeme in an Exact run, binary64 in a legacy one. One that is
+// not JSON is still readable.
+func TestGatewaySpecValueIsTheDecodedRecord(t *testing.T) {
+	const record = `{"source":"operator","context_window":9007199254740993,"input_usd_per_mtok":0.10}`
+	for _, c := range []struct {
+		values delegate.ValueContract
+		raw    string
+		want   any
+	}{
+		{delegate.ExactValueContract(), record,
+			map[string]any{"source": "operator", "context_window": json.Number("9007199254740993"), "input_usd_per_mtok": json.Number("0.10")}},
+		{delegate.ValueContract{}, record,
+			map[string]any{"source": "operator", "context_window": float64(9007199254740992), "input_usd_per_mtok": 0.1}},
+		{delegate.ExactValueContract(), `{"source":`, `{"source":`},
+		{delegate.ValueContract{}, `{"source":`, `{"source":`},
+	} {
+		if got := gatewaySpecValue(c.values, json.RawMessage(c.raw)); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: gatewaySpecValue(%s) = %#v, want %#v", c.values, c.raw, got, c.want)
+		}
+	}
+}
+
 // The invocation's catalog record rides the result: provenance on the
 // output (`_gateway_spec`, unknown recorded AS unknown) and the gateway's
 // window as the effective context window. Red when the stamp or the
@@ -579,9 +603,13 @@ func TestClawBackend_TheCatalogRecordRidesTheResult(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
-	raw, _ := res.Output["_gateway_spec"].(json.RawMessage)
-	if raw == nil {
-		t.Fatalf("output %v carries no _gateway_spec", res.Output)
+	spec, _ := res.Output["_gateway_spec"].(map[string]any)
+	if spec == nil {
+		t.Fatalf("output %v carries no decoded _gateway_spec", res.Output)
+	}
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if !strings.Contains(string(raw), `"source":"operator"`) || !strings.Contains(string(raw), `"context_window":123456`) {
 		t.Errorf("_gateway_spec = %s, want the operator provenance and window", raw)
@@ -594,6 +622,20 @@ func TestClawBackend_TheCatalogRecordRidesTheResult(t *testing.T) {
 	}
 	if res.ContextWindow != 123456 {
 		t.Errorf("Result.ContextWindow = %d, want the gateway's", res.ContextWindow)
+	}
+	if spec["context_window"] != float64(123456) {
+		t.Errorf("a legacy run's context_window is a %T, want the float64 of every other output's number", spec["context_window"])
+	}
+
+	stub.streams = []<-chan api.StreamEvent{mockStreamEvents(`{"answer":"blue"}`, "end_turn")}
+	res, err = backend.Execute(context.Background(), delegate.Task{
+		NodeID: "gw", Model: "openai_compatible/gw/m", UserPrompt: "q", Values: delegate.ExactValueContract(),
+	})
+	if err != nil {
+		t.Fatalf("Execute under the exact contract: %v", err)
+	}
+	if spec, _ := res.Output["_gateway_spec"].(map[string]any); spec["context_window"] != json.Number("123456") {
+		t.Errorf("an Exact run's _gateway_spec = %#v, want context_window as its lexeme", res.Output["_gateway_spec"])
 	}
 }
 

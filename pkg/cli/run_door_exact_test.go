@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/retrypolicy"
 	engine "github.com/iterion-cloud/iterion/pkg/runtime"
@@ -151,6 +152,46 @@ func TestAnswerReadsAnExactRun(t *testing.T) {
 	events, err := d.rs.LoadEvents(bound, doorRunID)
 	if err != nil || !slices.ContainsFunc(events, func(e *store.Event) bool { return e.Type == store.EventInteractionAnswered }) {
 		t.Fatalf("the timeline of the Exact run holds no answer (%v)", err)
+	}
+}
+
+// TestAnExactRunTakesAnswersThatAreNotUTF8: `iterion resume --answer` and
+// `iterion runs answer` are given the bytes their terminal sends. An Exact run
+// holds the text a legacy record reads back, and refuses neither command.
+func TestAnExactRunTakesAnswersThatAreNotUTF8(t *testing.T) {
+	const typed, held = "d\xe9j\xe0 vu", "d\ufffdj\ufffd vu"
+	quiet := &Printer{W: io.Discard, Format: OutputHuman}
+	for _, c := range []struct {
+		name, question, key string
+		run                 func(*testing.T) *doorRun
+		answer              func(*doorRun) error
+	}{
+		{"a gate", "", "verdict", exactPausedDoorRun, func(d *doorRun) error {
+			return RunResumeWithFile(t.Context(), d.opts.File, ResumeOptions{RunID: doorRunID, StoreDir: d.rs.Root(), Answers: map[string]string{"verdict": typed}, Sandbox: "none", Executor: d.x}, quiet)
+		}},
+		{"an async question", "q1", delegate.AskUserQuestionKey, exactFailedDoorRun, func(d *doorRun) error {
+			return RunAnswer(AnswerOptions{StoreDir: d.rs.Root(), RunID: doorRunID, InteractionID: "q1", Answer: typed}, quiet)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := c.run(t)
+			bound, r, err := store.ObserveRun(t.Context(), d.rs, doorRunID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.question == "" {
+				c.question = r.Checkpoint.InteractionID
+			} else {
+				seedAsyncQuestion(t, bound, d.rs, doorRunID)
+			}
+			if err := c.answer(d); err != nil {
+				t.Fatalf("the answer is refused: %v", err)
+			}
+			in, err := d.rs.LoadInteraction(bound, doorRunID, c.question)
+			if err != nil || in.Answers[c.key] != held {
+				t.Errorf("the question holds the answers %q (%v), want %q", in.Answers, err, held)
+			}
+		})
 	}
 }
 

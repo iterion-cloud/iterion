@@ -1,7 +1,9 @@
 package secretguard
 
 import (
+	"encoding/json"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -122,5 +124,34 @@ func TestDefuseAllValueDefusesKeys(t *testing.T) {
 	}
 	if _, untouched := in[ph]; !untouched {
 		t.Error("the input map was mutated")
+	}
+}
+
+// A model is sent a value's JSON, whatever Go type holds it: no live
+// placeholder is left in it, in bytes neither.
+func TestDefuseAllValueReachesEveryShape(t *testing.T) {
+	t.Parallel()
+	g := New([]Secret{{Name: "pw", Value: "pw-value-0123456789"}}, DefaultConfig())
+	ph := PlaceholderForName("pw")
+	twin := redactOnlyPlaceholder(ph)
+	text := "log in with " + ph
+	for name, v := range map[string]any{
+		"typed map":        map[string]string{"cmd": text},
+		"key of typed map": map[string]int{ph: 1},
+		"map of lists":     map[string][]string{"cmds": {text}},
+		"list of lists":    [][]string{{text}},
+		"raw JSON":         json.RawMessage(`{"cmd":"` + text + `"}`),
+		"struct":           struct{ Cmd string }{text},
+		"named string":     opaqueText(text),
+		"bytes":            []byte(text),
+		"nested bytes":     map[string]any{"b": [][]byte{[]byte("a" + text)}},
+	} {
+		if got := shown(t, g.DefuseAllValue(v)); strings.Contains(got, ph) || !strings.Contains(got, twin) {
+			t.Errorf("%s: the model reads %q, want %s in the placeholder's place", name, got, twin)
+		}
+	}
+	bare, turn := New(nil, DefaultConfig()), opaqueTurn{Hidden: "kept"}
+	if got := bare.DefuseAllValue(turn); !reflect.DeepEqual(got, turn) {
+		t.Errorf("with no secret registered, DefuseAllValue = %#v, want the value untouched", got)
 	}
 }

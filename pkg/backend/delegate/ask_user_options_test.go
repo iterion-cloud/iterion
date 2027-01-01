@@ -3,7 +3,9 @@ package delegate
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // ParseAskUserToolInput mirrors claw-code-go's ParseAskUserInput
@@ -101,5 +103,20 @@ func TestAddAskUserOptionKeys(t *testing.T) {
 	}
 	if back[AskUserAllowFreeTextKey] != false {
 		t.Errorf("allow_free_text round-trip = %#v", back[AskUserAllowFreeTextKey])
+	}
+}
+
+// A label too long for the studio's button is cut on a character: the question
+// goes in the run's record, which holds text.
+func TestAnAskUserLabelIsCutOnACharacter(t *testing.T) {
+	for shift := range utf8.UTFMax {
+		label := strings.Repeat("a", 200-shift) + "é€😀 tail"
+		opts, _ := ParseAskUserToolInput(map[string]any{"options": []any{map[string]any{"id": "y", "label": label}}})
+		if len(opts) != 1 {
+			t.Fatalf("shift %d: options = %v", shift, opts)
+		}
+		if got := opts[0].Label; !utf8.ValidString(got) || !strings.HasPrefix(label, got) || len(got) > 200 || len(got) <= 200-utf8.UTFMax {
+			t.Errorf("shift %d: the label is cut to %q (%d bytes), want whole characters up to 200 bytes", shift, got[max(0, len(got)-6):], len(got))
+		}
 	}
 }

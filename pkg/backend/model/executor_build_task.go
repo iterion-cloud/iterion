@@ -362,7 +362,7 @@ func stampDelegateOutputMeta(output map[string]any, result delegate.Result, back
 		output["_thinking_ms"] = result.ThinkingMs
 	}
 	if len(result.GatewaySpec) > 0 {
-		output["_gateway_spec"] = result.GatewaySpec
+		output["_gateway_spec"] = gatewaySpecValue(result.Values, result.GatewaySpec)
 	}
 	for key, value := range map[string]string{
 		OutputReasoningEffortApplied:   result.ReasoningEffort,

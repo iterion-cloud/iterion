@@ -172,6 +172,11 @@ func CollectAsyncAnswersText(ctx context.Context, rs store.RunStore, runID, node
 // the asking node's inbox. Callers own the delivery-specific tail
 // (QueueMessage vs direct AppendQueuedMessage).
 func RecordAsyncAnswer(ctx context.Context, rs store.RunStore, publish func(store.Event), runID, interactionID, answer string) (*store.Interaction, string, error) {
+	values, err := delegate.RunValueContract(ctx, runID)
+	if err != nil {
+		return nil, "", err
+	}
+	answer = values.Text(answer)
 	answered, err := store.AnswerInteraction(ctx, rs, runID, interactionID, map[string]any{delegate.AskUserQuestionKey: answer})
 	if err != nil {
 		return nil, "", err

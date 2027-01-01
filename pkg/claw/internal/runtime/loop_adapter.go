@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/claw/internal/plugins"
+	"github.com/iterion-cloud/iterion/pkg/textclip"
 )
 
 // LoopAdapter wraps a *ConversationLoop and implements the interface contracts
@@ -255,10 +256,7 @@ func (a *LoopAdapter) ShowHistory(count int) ([]string, error) {
 		idx := start + i
 		preview := ""
 		if len(m.Content) > 0 && m.Content[0].Type == "text" {
-			preview = m.Content[0].Text
-			if len(preview) > 80 {
-				preview = preview[:80] + "..."
-			}
+			preview = textclip.Clip(m.Content[0].Text, 80, "...")
 		}
 		entries = append(entries, fmt.Sprintf("[%d] %s: %s", idx, m.Role, preview))
 	}

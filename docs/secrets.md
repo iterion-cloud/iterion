@@ -50,7 +50,11 @@ Two tiers:
 
 `Guard.Redact` scrubs known values (any encoding) → their placeholder,
 and unknown token shapes → `[redacted]`, at every **observational**
-sink, before persistence:
+sink, before persistence. In a structured payload it scrubs every text,
+whatever type holds it, and the keys of its maps for the known values
+only. A key that is a field name (letters, digits, `_`) keeps itself
+unless the value it holds is distinctive: 12 characters or more with a
+digit, or 24 or more. The sinks:
 
 - events.jsonl (the backends' events via a redacting `AppendEvent`
   wrapper, `node_finished` output via the engine's `SecretScrubber`),

@@ -24,6 +24,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/sandbox"
 	"github.com/iterion-cloud/iterion/pkg/scripthost"
 	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/textclip"
 	"github.com/iterion-cloud/iterion/pkg/usagecap"
 )
 
@@ -2097,10 +2098,7 @@ func ParseAskUserToolInput(in map[string]any) (options []AskUserOption, allowFre
 			if id == "" || label == "" {
 				continue
 			}
-			if len(label) > maxOptionLen {
-				label = label[:maxOptionLen]
-			}
-			options = append(options, AskUserOption{ID: id, Label: label})
+			options = append(options, AskUserOption{ID: id, Label: textclip.Clip(label, maxOptionLen, "")})
 		}
 	}
 	if v, ok := in["allow_free_text"].(bool); ok {

@@ -854,6 +854,7 @@ var reflectPointerFiles = map[string]string{
 	"pkg/recordcodec/plan.go":                          "identity-only metadata cycle detection; no reconstructed pointer or access to unexported fields",
 	"pkg/store/run_launch_projection.go":               "identity-only test of whether two runs hold one inputs map (sharesInputs); no pointer reconstruction or dereference through an address",
 	"pkg/valuecodec/encode.go":                         "identity-only exact-value cycle detection; no pointer reconstruction or dereference through an address",
+	"pkg/valuecodec/text.go":                           "identity-only cycle detection past the depth where a value may be one; no pointer reconstruction or dereference through an address",
 }
 
 // reflectPointerMethods are the reflect.Value methods that hand out an

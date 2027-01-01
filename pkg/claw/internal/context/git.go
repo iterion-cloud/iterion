@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	gitlib "github.com/iterion-cloud/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/pkg/textclip"
 )
 
 // GitCommitEntry represents a single git commit.
@@ -136,10 +137,7 @@ func GitStatus(workDir string) string {
 	if info.Modified > 0 || info.Untracked > 0 {
 		fmt.Fprintf(&sb, "Modified: %d, Untracked: %d\n", info.Modified, info.Untracked)
 
-		status := info.StatusPorcelain
-		if len(status) > 500 {
-			status = status[:500] + "..."
-		}
+		status := textclip.Clip(info.StatusPorcelain, 500, "...")
 		fmt.Fprintf(&sb, "\nStatus:\n%s", status)
 	} else {
 		sb.WriteString("Working tree clean\n")

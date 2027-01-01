@@ -53,6 +53,47 @@ func (c valueContract) numericMode() expr.NumericMode {
 	return expr.LegacyNumeric
 }
 
+// text is s as a run under c holds it (delegate.ValueContract.Text): its bytes
+// under the legacy contract, and under the exact one, whose records hold UTF-8
+// only, U+FFFD for each byte that starts no UTF-8 sequence.
+func (c valueContract) text(s string) string {
+	if !c.exact {
+		return s
+	}
+	return valuecodec.ValidText(s)
+}
+
+// texts is values with every string and key read by text: values itself, not a
+// copy, under the legacy contract and where nothing differs. A map whose text
+// started as bytes outside the run (an operator's answers, an error quoted in
+// a question) is read here where it enters, so the live value and every record
+// agree and no write is refused for a byte.
+//
+// A host in the same process also hands over Go values (the messages of a chat,
+// the runs a watch reports): the record holds decoded JSON, so such a map is
+// read as the JSON it encodes to, what a queue would have carried of it. A map
+// JSON cannot encode is left as it is, for the codec to refuse.
+func (c valueContract) texts(values map[string]any) map[string]any {
+	if !c.exact {
+		return values
+	}
+	read, _ := valuecodec.ValidTextValue(values).(map[string]any)
+	ctx := context.Background()
+	if _, err := valuecodec.EncodeValue(ctx, read); err == nil {
+		return read
+	}
+	raw, err := json.Marshal(read)
+	if err != nil {
+		return read
+	}
+	decoded, err := valuecodec.DecodeJSON(ctx, raw)
+	if err != nil {
+		return read
+	}
+	object, _ := decoded.(map[string]any)
+	return object
+}
+
 // readVar reads one var's text, or its launch value, as its declared type.
 func (c valueContract) readVar(ctx context.Context, raw any, vt ir.VarType, lookup func(string) string) (any, error) {
 	if c.exact {

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/iterion-cloud/iterion/pkg/claw/internal/api"
+	"github.com/iterion-cloud/iterion/pkg/textclip"
 )
 
 // The oracle is a read-only senior-engineering advisor: a single call to a
@@ -80,14 +81,8 @@ func BuildOraclePrompt(input map[string]any, workDir string) (system, user strin
 		if readErr != nil {
 			return "", "", fmt.Errorf("oracle: cannot read %s: %w", path, readErr)
 		}
-		content := string(data)
-		truncated := false
-		if len(content) > oraclePerFileCap {
-			content = content[:oraclePerFileCap]
-			truncated = true
-		}
-		fmt.Fprintf(&sb, "\n\n## File: %s\n```\n%s\n```", path, content)
-		if truncated {
+		fmt.Fprintf(&sb, "\n\n## File: %s\n```\n%s\n```", path, textclip.Clip(string(data), oraclePerFileCap, ""))
+		if len(data) > oraclePerFileCap {
 			fmt.Fprintf(&sb, "\n[file truncated at %d bytes — the tail was NOT shown to you]", oraclePerFileCap)
 		}
 	}
