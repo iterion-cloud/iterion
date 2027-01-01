@@ -3,6 +3,28 @@
 Generated from Conventional Commits at each release. Older majors are archived
 under [docs/changelog/](https://github.com/iterion-cloud/iterion/tree/main/docs/changelog).
 
+## [7.70.0](https://github.com/iterion-cloud/iterion/compare/v7.69.0...v7.70.0) (2027-01-01)
+
+### Features
+
+* **gateway:** provision scoped bot keys directly into the team vault ([#4914](https://github.com/iterion-cloud/iterion/issues/4914)) ([68fe3ed](https://github.com/iterion-cloud/iterion/commit/68fe3ed844898c5f5db33051b8007aa335cb888b)), references [#4820](https://github.com/iterion-cloud/iterion/issues/4820)
+
+    <details><summary>why</summary>
+
+    Let administrators issue a dedicated team provisioning token in Studio. Keep ordinary tokens unchanged and return only record IDs to the CLI and MCP. Reconcile retries against both records and distinguish uncertain writes from confirmed failures.
+
+    </details>
+
+### Bug Fixes
+
+* **runtime:** events and outputs hold what every record can store, and redaction reaches every type (Refs [#3013](https://github.com/iterion-cloud/iterion/issues/3013)) ([#4896](https://github.com/iterion-cloud/iterion/issues/4896)) ([7596bc0](https://github.com/iterion-cloud/iterion/commit/7596bc087b66c694c71af26bd5493c2181ca5bd0))
+
+    <details><summary>why</summary>
+
+    Producers put values in events and node outputs that a run record cannot hold. Some of it misbehaves in every run today.
+
+    </details>
+
 ## [7.69.0](https://github.com/iterion-cloud/iterion/compare/v7.68.0...v7.69.0) (2027-01-01)
 
 ### Features
