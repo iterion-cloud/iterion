@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -294,30 +293,36 @@ func TestACaptureFailureLeavesAnUnboundStreamAsItWas(t *testing.T) {
 // failure, typed, never clean on the settle.
 func TestTheSettleNeverConcludesOverARecordedProducerFailure(t *testing.T) {
 	svc, native := newLogLaneService(t)
-	tightenLogLaneWait(t, 100*time.Millisecond)
-	tightenBoundLogPoll(t, time.Hour)
+	useSingleLogSettle(t)
 	seedLogLaneRun(t, native, "r", store.RunStatusFinished)
 	writeNativeRunLog(t, native, "r", "finished\n")
 	marker := errors.New("a producer failed while the settle window ran")
-	var served atomic.Int32
+	var watches map[chan struct{}]struct{}
 	svc.liveEvents.beforeLogSettleEnd = func() {
-		if served.Add(1) == 1 {
-			svc.recordLogProducerFailure("r", fmt.Errorf("runview: capture the log origin of r: %w", marker))
-		}
+		svc.recordLogProducerFailure("r", fmt.Errorf("runview: capture the log origin of r: %w", marker))
+		// Detach the watch with its wake queued. If the merge consumes it
+		// to retry a missed decision, no later notification can refill it.
+		reg := svc.logRegistry
+		reg.mu.Lock()
+		watches = reg.watches["r"]
+		delete(reg.watches, "r")
+		reg.mu.Unlock()
 	}
 
 	text, errs := newLogSink(subscribeBoundLogs(t, svc, "r")).awaitEnd(t, 5*time.Second)
-	if served.Load() == 0 {
-		t.Fatalf("the settle branch was never served (end %v, text %q)", errs, text)
+	if len(watches) != 1 {
+		t.Fatalf("got %d watches at the settle decision, want one (end %v, text %q)", len(watches), errs, text)
+	}
+	for wake := range watches {
+		if len(wake) == 0 {
+			t.Fatal("the producer failure must end the stream with its notification still pending")
+		}
 	}
 	by, applies := svc.liveEvents.logEndBy("r")
-	if !hasError(errs, marker) {
-		t.Fatalf("the stream ended with %v (text %q, end by %q): the settle concluded over a recorded producer failure", errs, text, by)
+	if end := permanentEnd(errs); !errors.Is(end, marker) || !errors.Is(end, store.ErrRunDataCapability) {
+		t.Fatalf("permanent end = %v, want the producer's capture failure and its cause (errors %v)", end, errs)
 	}
-	if permanentEnd(errs) == nil {
-		t.Fatalf("the failure ended the stream untyped: %v", errs)
-	}
-	if by == logEndBySettle || applies != 1 {
-		t.Fatalf("end by %q applied %d times, want one application that is not the settle's", by, applies)
+	if by != logEndByLane || applies != 1 {
+		t.Fatalf("end by %q applied %d times, want one application by the lane", by, applies)
 	}
 }
