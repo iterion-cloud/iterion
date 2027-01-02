@@ -1,6 +1,7 @@
 package ledger
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -55,6 +56,11 @@ type Settings struct {
 	// MemberLimits are the limits that a member of a team starts with. The ledger
 	// only keeps them: it judges a member by the limits of their own holder.
 	MemberLimits map[Period]Micros `bson:"member_limits,omitempty"`
+	// Quotas are the most calls the holder may make in a time. A quota without an
+	// entry does not exist for it; zero admits none.
+	Quotas map[Quota]int64 `bson:"quotas,omitempty"`
+	// MemberQuotas are, like MemberLimits, what a member of a team starts with.
+	MemberQuotas map[Quota]int64 `bson:"member_quotas,omitempty"`
 }
 
 // Validate refuses limits that no holder can have.
@@ -69,7 +75,7 @@ func (s Settings) Validate() error {
 			}
 		}
 	}
-	return nil
+	return errors.Join(validateQuotas(s.Quotas), validateQuotas(s.MemberQuotas))
 }
 
 // Stop is why a holder admits no call. Each one is put and lifted on its own,
@@ -168,6 +174,8 @@ type Holder struct {
 	Stops    map[Stop]Mark      `bson:"stops,omitempty"`
 	Windows  map[string]Amounts `bson:"w,omitempty"`
 	Holds    map[string]Hold    `bson:"holds,omitempty"`
+	// Counts are the calls of each quota's time, by the key of a tally.
+	Counts map[string]Count `bson:"n,omitempty"`
 	// Cutoff is the end of the latest window whose amounts were removed. No
 	// hold enters a window that ended by then, whatever the clocks say.
 	Cutoff time.Time `bson:"cutoff,omitempty"`
@@ -201,8 +209,8 @@ func (h Holder) Refuses(model string) Reason {
 	return ""
 }
 
-// blocks lists what refuses a on h. The store's conditional write must refuse
-// exactly when it returns something.
+// blocks lists what refuses a on h, its quotas aside. The store's conditional write
+// must refuse exactly when it returns something, or when paced is false.
 func (h Holder) blocks(a Attempt) []Block {
 	at := Block{Holder: h.ID, Required: a.Held, Reason: h.Refuses(a.Model)}
 	switch {
@@ -300,9 +308,11 @@ type Attempt struct {
 	Due     time.Time  `bson:"due"`
 	Holders []HolderID `bson:"holders"`
 	Windows []Window   `bson:"windows"`
-	Model   string     `bson:"model,omitempty"`
-	Held    Micros     `bson:"held"`
-	Amount  Micros     `bson:"amount"`
+	// Kind is empty for a completion.
+	Kind   Kind   `bson:"kind,omitempty"`
+	Model  string `bson:"model,omitempty"`
+	Held   Micros `bson:"held"`
+	Amount Micros `bson:"amount"`
 	// Estimated marks an amount nobody reported.
 	Estimated bool `bson:"estimated,omitempty"`
 	// Reported is a usage learned after the closing. The holders ignore it.
@@ -311,6 +321,11 @@ type Attempt struct {
 	Terms  Terms  `bson:"terms"`
 	Usage  *Usage `bson:"usage,omitempty"`
 	Status int    `bson:"status,omitempty"`
+
+	// tallies are the counts the call adds one to, and counts those of each holder
+	// that had a quota for them when it was read. They serve the admission alone.
+	tallies []tally
+	counts  map[HolderID][]tally
 }
 
 func (a Attempt) hold() Hold {
@@ -336,7 +351,9 @@ func (a Attempt) firstEnd() time.Time {
 type Reason string
 
 const (
-	ReasonLimit  Reason = "limit"
+	ReasonLimit Reason = "limit"
+	// ReasonQuota is a number of calls already made.
+	ReasonQuota  Reason = "quota"
 	ReasonPaused Reason = "paused"
 	ReasonModel  Reason = "model"
 	// ReasonMissing is a holder nobody opened.
@@ -352,7 +369,8 @@ const (
 )
 
 // Block is one reason a holder refuses a call. The amounts are set for
-// ReasonLimit, whose Limit includes the window's top-up.
+// ReasonLimit, whose Limit includes the window's top-up; Quota, Most and Made for
+// ReasonQuota.
 type Block struct {
 	Holder   HolderID
 	Reason   Reason
@@ -361,6 +379,9 @@ type Block struct {
 	Limit    Micros
 	Spent    Micros
 	Held     Micros
+	Quota    Quota
+	Most     int64
+	Made     int64
 	// ResetsAt is when the window ends; zero for the total.
 	ResetsAt time.Time
 }
@@ -369,7 +390,11 @@ type Block struct {
 func (b Block) Available() Micros { return max(0, b.Limit-b.Spent-b.Held) }
 
 // Refusal is the error of a call its holders refuse.
-type Refusal struct{ Blocks []Block }
+type Refusal struct {
+	Blocks []Block
+	// At is the ledger's time, for what ResetsAt says of it.
+	At time.Time
+}
 
 func (r *Refusal) Error() string {
 	parts := make([]string, len(r.Blocks))
@@ -377,6 +402,9 @@ func (r *Refusal) Error() string {
 		parts[i] = fmt.Sprintf("%s: %s", b.Holder, b.Reason)
 		if b.Reason == ReasonLimit {
 			parts[i] += fmt.Sprintf(" (%s, %d required, %d available)", b.Period, b.Required, b.Available())
+		}
+		if b.Reason == ReasonQuota {
+			parts[i] += fmt.Sprintf(" (%s, %d made of %d)", b.Quota, b.Made, b.Most)
 		}
 	}
 	return "ledger: refused by " + strings.Join(parts, "; ")

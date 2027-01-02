@@ -53,8 +53,9 @@ type Store interface {
 	Remove(ctx context.Context, id string) error
 	// Prune removes the amounts of every window that ended at or before before
 	// and holds nothing, and raises the holder's cutoff in the same write. It
-	// returns how many holders lost windows.
-	Prune(ctx context.Context, before time.Time) (int, error)
+	// returns how many holders lost windows or counts. A count goes once its time
+	// ended at or before counts.
+	Prune(ctx context.Context, before, counts time.Time) (int, error)
 
 	// Holders returns the holders among ids that exist.
 	Holders(ctx context.Context, ids []HolderID) (map[HolderID]Holder, error)

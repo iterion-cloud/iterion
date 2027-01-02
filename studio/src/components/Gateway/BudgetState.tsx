@@ -2,10 +2,11 @@ import { Badge } from "@/components/ui/Badge";
 import { InlineBanner } from "@/components/ui/InlineBanner";
 import { Meter } from "@/components/ui/Meter";
 import { formatDateTime } from "@/lib/format";
-import type { GatewayAbove, GatewayBudget, GatewayWindow } from "@/api/llmGateway";
+import type { GatewayAbove, GatewayBudget, GatewayQuota, GatewayWindow } from "@/api/llmGateway";
 
-import { blockedAbove, limited, onlyFreeAbove, periodName, stopText, tightest, type LimitedWindow } from "./budget";
+import { blockedAbove, limited, onlyFreeAbove, periodName, quotaName, stopText, tightest, type LimitedWindow } from "./budget";
 import { monthOf } from "./find";
+import { quotasOf, quotasText } from "./limits";
 import { formatEuros, formatLeft, formatUsed } from "./money";
 
 // Nearly full at 80 %, and red once nothing is left: a call may need more than what
@@ -49,6 +50,18 @@ function WindowBox({ w }: { w: LimitedWindow }) {
   );
 }
 
+// What a minute counts is over before anybody reads it: only what it admits is said.
+function QuotaState({ q }: { q: GatewayQuota }) {
+  if (q.most === 0) return <span className="text-danger-fg">none allowed</span>;
+  if (q.quota === "calls_minute") return <span className="tabular-nums">{q.most} at most</span>;
+  return (
+    <>
+      <span className={`tabular-nums ${q.made >= q.most ? "text-danger-fg" : ""}`}>{q.made} of {q.most}</span>
+      {q.resets_at && `, starts again ${formatDateTime(q.resets_at)}`}
+    </>
+  );
+}
+
 /** BudgetWindows shows every limit of a budget, and what is left under each. */
 export function BudgetWindows({ budget }: { budget: GatewayBudget }) {
   const windows = limited(budget);
@@ -64,6 +77,15 @@ export function BudgetWindows({ budget }: { budget: GatewayBudget }) {
           {month && <div className="max-w-md"><Amounts w={month} /></div>}
         </>
       )}
+      {budget.quotas.length > 0 && (
+        <ul className="flex flex-wrap gap-x-6 gap-y-1 text-xs text-fg-muted" aria-label="Quotas">
+          {budget.quotas.map((q) => (
+            <li key={q.quota}>
+              <span className="font-medium text-fg-default">{quotaName(q.quota)}:</span> <QuotaState q={q} />
+            </li>
+          ))}
+        </ul>
+      )}
       {held && <p className="text-xs text-fg-muted">Reserved is the most that the calls under way can cost. What they do not use comes back.</p>}
     </div>
   );
@@ -74,6 +96,7 @@ export function BudgetLine({ budget }: { budget: GatewayBudget }) {
   const w = tightest(budget);
   const month = monthOf(budget);
   const none = !!w && w.available <= 0;
+  const quotas = quotasText(quotasOf(budget));
   return (
     <div className="flex flex-wrap items-start gap-x-3 gap-y-1 text-xs text-fg-muted">
       <p className="w-24 shrink-0">
@@ -81,7 +104,7 @@ export function BudgetLine({ budget }: { budget: GatewayBudget }) {
         this month
       </p>
       <div className="min-w-0 basis-36 grow space-y-1">
-        {!w && <p>No limit of its own</p>}
+        {!w && !quotas && <p>No limit of its own</p>}
         {w && (
           <p>
             <span className={none ? "font-medium text-danger-fg" : "text-fg-default"}>
@@ -91,6 +114,7 @@ export function BudgetLine({ budget }: { budget: GatewayBudget }) {
           </p>
         )}
         {w && w.limit > 0 && <Bar w={w} />}
+        {quotas && <p>At most {quotas}</p>}
         {(w ?? month)?.held ? <p>{formatUsed((w ?? month)?.held ?? 0)} reserved by calls under way</p> : null}
       </div>
     </div>

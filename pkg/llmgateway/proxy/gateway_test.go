@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -324,6 +325,13 @@ func TestNoCallLeavesWithoutAHold(t *testing.T) {
 		{name: "a limit", set: func(r *rig) { r.limit(ledger.Team("t1"), month(500)) }, status: 402, code: "budget_exceeded", says: "team's budget has 0.0005 € left (month)"},
 		{name: "the platform's limit", set: func(r *rig) { r.limit(ledger.Global, month(0)) }, status: 402, code: "budget_exceeded", says: `"scope":"global"`},
 		{name: "a pause", set: func(r *rig) { r.stop(ledger.Org("o1"), ledger.StopPaused) }, status: 402, code: "budget_exceeded", says: "organization's budget is paused"},
+		{name: "a quota of zero", set: func(r *rig) {
+			r.limit(ledger.Member("t1", "u1"), ledger.Settings{Quotas: map[ledger.Quota]int64{ledger.CallsPerMinute: 0}})
+		}, status: 403, code: "calls_not_allowed", says: "member's budget admits no calls."},
+		{name: "a quota, and a limit that no minute ends", set: func(r *rig) {
+			r.limit(ledger.Member("t1", "u1"), ledger.Settings{Quotas: map[ledger.Quota]int64{ledger.CallsPerMinute: 0}})
+			r.limit(ledger.Global, month(0))
+		}, status: 402, code: "budget_exceeded", says: `"scope":"global"`},
 		{name: "a team that is suspended", set: func(r *rig) { r.stop(ledger.Team("t1"), ledger.StopInactive) }, status: 403, code: "access_closed"},
 		{name: "an organization that is suspended, over its budget", set: func(r *rig) {
 			r.stop(ledger.Org("o1"), ledger.StopInactive)
@@ -1349,6 +1357,58 @@ func TestAClosedAccessReadsNothing(t *testing.T) {
 		t.Errorf("the models of a team nobody opened: %d %s", got.status, got.body)
 	}
 	r.wants(r.post(""), 403, "no_access")
+}
+
+// The quota of a minute is spent by the calls that left, and its refusal says when
+// to come back.
+func TestAQuotaSaysWhenToTryAgain(t *testing.T) {
+	r := newRig(t, nil)
+	r.limit(ledger.Key("k1"), ledger.Settings{Quotas: map[ledger.Quota]int64{ledger.CallsPerMinute: 2, ledger.SearchesPerDay: 5}})
+	r.limit(ledger.Team("t1"), ledger.Settings{Quotas: map[ledger.Quota]int64{ledger.SearchesPerDay: 0}})
+	var got reply
+	for n := 0; ; n++ {
+		r.fake.Script(fakeprovider.Reply{Text: "x"})
+		if got = r.post(""); got.status != 200 {
+			if n < 2 || n > 4 { // two for each minute, and the test may see two minutes
+				t.Errorf("%d calls left", n)
+			}
+			break
+		}
+	}
+	r.wants(got, 429, "rate_limit_exceeded")
+	if wait, err := strconv.Atoi(got.header.Get("Retry-After")); err != nil || wait < 1 || wait > 60 {
+		t.Errorf("Retry-After is %q", got.header.Get("Retry-After"))
+	}
+	var usage struct {
+		Budgets []struct {
+			Scope  string
+			Quotas []quotaEntry
+		}
+	}
+	r.must(json.Unmarshal([]byte(r.do(r.request("GET", "/v1/usage", "")).body), &usage))
+	if q := usage.Budgets[1].Quotas; len(q) != 2 || q[0].Quota != "calls_minute" || q[0].Limit != 2 || q[0].ResetsAt.IsZero() || q[1].Limit != 5 || q[1].Used != 0 || usage.Budgets[0].Quotas == nil {
+		t.Errorf("the key reads %+v", usage)
+	}
+	r.idle()
+}
+
+// A client that waits for the first quota to start again would meet the other.
+func TestTheLastQuotaToStartAgainIsTheOneThatIsSaid(t *testing.T) {
+	now := time.Now().Add(-40 * time.Second) // the ledger's clock is not this machine's
+	minute := ledger.Block{Holder: ledger.Key("k"), Reason: ledger.ReasonQuota, Quota: ledger.CallsPerMinute, Most: 1, ResetsAt: now.Add(time.Minute)}
+	day := ledger.Block{Holder: ledger.Team("t"), Reason: ledger.ReasonQuota, Quota: ledger.SearchesPerDay, Most: 2, ResetsAt: now.Add(time.Hour)}
+	for _, blocks := range [][]ledger.Block{{minute, day}, {day, minute}} {
+		if p := refusedBy(&ledger.Refusal{Blocks: blocks, At: now}); !strings.Contains(p.Message, "team's budget admits 2 web searches a day") || p.RetryAfter != time.Hour {
+			t.Errorf("%+v says %q, again in %s", blocks, p.Message, p.RetryAfter)
+		}
+	}
+	// Under a quota of zero, no wait helps.
+	minute.Most = 0
+	for _, blocks := range [][]ledger.Block{{minute, day}, {day, minute}} {
+		if p := refusedBy(&ledger.Refusal{Blocks: blocks, At: now}); p.Status != 403 || p.RetryAfter != 0 {
+			t.Errorf("%+v: %d, again in %s", blocks, p.Status, p.RetryAfter)
+		}
+	}
 }
 
 func TestModelsAndUsageOfAKey(t *testing.T) {

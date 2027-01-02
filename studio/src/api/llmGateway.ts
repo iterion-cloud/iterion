@@ -10,6 +10,7 @@ import { errorMessage } from "@/lib/errorHints";
 type Schemas = components["schemas"];
 export type GatewayBudget = Schemas["GatewayBudgetView"];
 export type GatewayWindow = Schemas["GatewayWindowView"];
+export type GatewayQuota = Schemas["GatewayQuotaView"];
 export type GatewayAbove = Schemas["GatewayAbove"];
 export type GatewayKey = Schemas["GatewayKeyView"];
 export type GatewayKeys = Schemas["GatewayKeysView"];
@@ -91,8 +92,13 @@ export function keyBudget(team: string, key: string): BudgetWrites {
 export const setMemberKeys = (team: string, rev: number, on: boolean): Promise<GatewayBudget> =>
   apiPut("/api/teams/{id}/gateway/member-keys", { params: { id: team }, body: { rev, member_keys: on } });
 
-export const setMemberLimits = (team: string, rev: number, limits: Record<string, number>): Promise<GatewayBudget> =>
-  apiPut("/api/teams/{id}/gateway/member-limits", { params: { id: team }, body: { rev, member_limits: limits } });
+export const setMemberLimits = (
+  team: string,
+  rev: number,
+  limits: Record<string, number>,
+  quotas: Record<string, number>,
+): Promise<GatewayBudget> =>
+  apiPut("/api/teams/{id}/gateway/member-limits", { params: { id: team }, body: { rev, member_limits: limits, member_quotas: quotas } });
 
 export const reopenMember = (team: string, user: string, rev: number): Promise<GatewayBudget> =>
   apiPost("/api/teams/{id}/gateway/members/{user_id}/reopen", { params: { id: team, user_id: user }, body: { rev } });

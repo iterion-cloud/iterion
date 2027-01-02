@@ -105,10 +105,15 @@ func (a *Admin) member(ctx context.Context, team, user string) error {
 	return err
 }
 
-// OpenMember gives a member of a team a holder, with the limits the team gives its
-// new members. One that an administrator opened keeps its own, and a member whose
-// access was closed stays closed: ErrClosed. A change of the team's limits made
-// meanwhile counts as made after: it moves nobody.
+// startOf is what a team gives its new members.
+func startOf(team ledger.Holder) ledger.Settings {
+	return ledger.Settings{Limits: team.MemberLimits, Quotas: team.MemberQuotas}
+}
+
+// OpenMember gives a member of a team a holder that starts as the team says. One
+// that an administrator opened keeps its own settings, and a member whose access was
+// closed stays closed: ErrClosed. A change of the team's settings made meanwhile
+// counts as made after: it moves nobody.
 func (a *Admin) OpenMember(ctx context.Context, team, user string) error {
 	id := ledger.Member(team, user)
 	for range 5 { // another opening, or an edit
@@ -126,7 +131,7 @@ func (a *Admin) OpenMember(ctx context.Context, team, user string) error {
 		case h.Opened():
 			return nil
 		}
-		if err = a.Ledger.Configure(ctx, id, h.Rev, ledger.Settings{Limits: found[ledger.Team(team)].MemberLimits}); !errors.Is(err, ledger.ErrConflict) {
+		if err = a.Ledger.Configure(ctx, id, h.Rev, startOf(found[ledger.Team(team)])); !errors.Is(err, ledger.ErrConflict) {
 			return err
 		}
 	}

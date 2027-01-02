@@ -415,8 +415,15 @@ func (m *Mongo) Hold(ctx context.Context, h HolderID, a Attempt) (bool, error) {
 			bson.M{"$or": bson.A{bson.M{"models": bson.M{"$exists": false}}, bson.M{"models": a.Model}}},
 			bson.M{"$or": bson.A{bson.M{"cutoff": bson.M{"$exists": false}}, bson.M{"cutoff": bson.M{"$lt": a.firstEnd()}}}},
 		},
-		"$expr": bson.M{"$and": fits},
 	}
+	// Nothing asks whether a quota was set since: every call writes the platform's
+	// holder, and one more condition there costs a tenth of the calls a second.
+	for _, t := range a.counts[h] {
+		// A quota that is gone sorts below any number.
+		fits = append(fits, bson.M{"$lt": bson.A{orZero("$n." + t.key + ".n"), "$quotas." + string(t.quota)}})
+		inc["n."+t.key+".n"], set["n."+t.key+".e"] = int64(1), t.end
+	}
+	filter["$expr"] = bson.M{"$and": fits}
 	var held bool
 	err := m.admit(ctx, m.holders, func(ctx context.Context, c *mongo.Collection) error {
 		r, err := c.UpdateOne(ctx, filter, bson.M{"$set": set, "$inc": inc})
@@ -517,18 +524,18 @@ func (m *Mongo) Remove(ctx context.Context, id string) error {
 	})
 }
 
-func (m *Mongo) Prune(ctx context.Context, before time.Time) (int, error) {
+func (m *Mongo) Prune(ctx context.Context, before, counts time.Time) (int, error) {
 	n := 0
 	var errs []error
 	var after HolderID
 	for ctx.Err() == nil {
 		page, err := find[Holder](ctx, m, m.holders, bson.M{"_id": bson.M{"$gt": after}},
-			options.Find().SetProjection(bson.M{"w": 1}).
+			options.Find().SetProjection(bson.M{"w": 1, "n": 1}).
 				SetSort(bson.D{{Key: "_id", Value: 1}}).SetLimit(holderPage))
 		if err != nil {
 			return n, errors.Join(append(errs, err)...)
 		}
-		gone, err := m.prune(ctx, page, before)
+		gone, err := m.prune(ctx, page, before, counts)
 		n += gone
 		errs = append(errs, err)
 		if len(page) < holderPage {
@@ -540,11 +547,12 @@ func (m *Mongo) Prune(ctx context.Context, before time.Time) (int, error) {
 }
 
 // prune writes a page at once. Each holder is judged again by its own write.
-func (m *Mongo) prune(ctx context.Context, page []Holder, before time.Time) (int, error) {
+func (m *Mongo) prune(ctx context.Context, page []Holder, before, counts time.Time) (int, error) {
 	var writes []mongo.WriteModel
 	for _, h := range page {
 		keys, cutoff := h.prunable(before)
-		if len(keys) == 0 {
+		past := h.pastCounts(counts)
+		if len(keys)+len(past) == 0 {
 			continue
 		}
 		filter, unset := bson.M{"_id": h.ID}, bson.M{}
@@ -552,8 +560,14 @@ func (m *Mongo) prune(ctx context.Context, page []Holder, before time.Time) (int
 			filter["w."+k+".h"] = bson.M{"$in": bson.A{nil, int64(0)}}
 			unset["w."+k] = ""
 		}
-		writes = append(writes, mongo.NewUpdateOneModel().SetFilter(filter).
-			SetUpdate(bson.M{"$unset": unset, "$max": bson.M{"cutoff": cutoff}}))
+		for _, k := range past {
+			unset["n."+k] = ""
+		}
+		update := bson.M{"$unset": unset}
+		if len(keys) > 0 {
+			update["$max"] = bson.M{"cutoff": cutoff}
+		}
+		writes = append(writes, mongo.NewUpdateOneModel().SetFilter(filter).SetUpdate(update))
 	}
 	if len(writes) == 0 {
 		return 0, nil
@@ -614,6 +628,8 @@ func (m *Mongo) Configure(ctx context.Context, h HolderID, rev int64, s Settings
 	put("models", s.Models, len(s.Models) > 0)
 	put("member_keys", true, s.MemberKeys)
 	put("member_limits", s.MemberLimits, len(s.MemberLimits) > 0)
+	put("quotas", s.Quotas, len(s.Quotas) > 0)
+	put("member_quotas", s.MemberQuotas, len(s.MemberQuotas) > 0)
 	return m.edit(ctx, "configure", h, rev, set, unset)
 }
 
@@ -630,6 +646,12 @@ func (m *Mongo) create(ctx context.Context, h HolderID, s Settings) error {
 	}
 	if len(s.MemberLimits) > 0 {
 		doc["member_limits"] = s.MemberLimits
+	}
+	if len(s.Quotas) > 0 {
+		doc["quotas"] = s.Quotas
+	}
+	if len(s.MemberQuotas) > 0 {
+		doc["member_quotas"] = s.MemberQuotas
 	}
 	exists := false
 	err := m.decide(ctx, "create a holder", func(ctx context.Context, c *mongo.Collection) error {

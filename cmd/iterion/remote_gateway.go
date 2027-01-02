@@ -6,6 +6,7 @@ import (
 	"math/big"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -136,8 +137,8 @@ func printGatewayBudget(p *cli.Printer, b gatewayadmin.GatewayBudgetView) {
 	for _, s := range b.Stops {
 		p.KV("  "+s.Stop, strings.TrimSpace(s.At.Local().Format("2006-01-02 15:04")+" "+s.By))
 	}
-	if b.State == gatewayadmin.StateUnopened && len(b.Limits) > 0 {
-		p.KV("Starts with", limitsText(b.Limits))
+	if b.State == gatewayadmin.StateUnopened && len(b.Limits)+len(b.Quotas) > 0 {
+		p.KV("Starts with", limitsText(b.Limits)+quotasText(quotasIn(b)))
 	}
 	if len(b.Models) > 0 {
 		p.KV("Models", strings.Join(b.Models, ", "))
@@ -157,9 +158,30 @@ func printGatewayBudget(p *cli.Printer, b gatewayadmin.GatewayBudgetView) {
 		rows = append(rows, []string{string(w.Period), limit, euros(w.Spent), euros(w.Held), left, ends})
 	}
 	p.Table([]string{"PERIOD", "LIMIT", "SPENT", "HELD", "LEFT", "STARTS AGAIN"}, rows)
+	for _, q := range b.Quotas {
+		switch {
+		case b.State == gatewayadmin.StateUnopened:
+		case q.Most == 0:
+			p.KV(quotaName(q.Quota), "0: none leaves")
+		default:
+			p.KV(quotaName(q.Quota), fmt.Sprintf("%d of %d, starts again at %s", q.Made, q.Most, q.ResetsAt.Local().Format("2006-01-02 15:04")))
+		}
+	}
 }
 
-// gatewayLine is one budget among others: its state and what its month has left.
+// quotaName says a quota to a person.
+func quotaName(q ledger.Quota) string {
+	switch q {
+	case ledger.CallsPerMinute:
+		return "Calls per minute"
+	case ledger.SearchesPerDay:
+		return "Web searches per day"
+	}
+	return string(q)
+}
+
+// gatewayLine is one budget among others: its state, what its month spent, and what
+// bounds it.
 func gatewayLine(b gatewayadmin.GatewayBudgetView) []string {
 	spent, left := "", "no limit"
 	for _, w := range b.Windows {
@@ -175,10 +197,16 @@ func gatewayLine(b gatewayadmin.GatewayBudgetView) []string {
 			left += euros(*w.Available) + " this " + strings.Replace(string(w.Period), "total", "whole budget", 1)
 		}
 	}
-	if b.State == gatewayadmin.StateUnopened {
-		if left = ""; len(b.Limits) > 0 {
-			left = "starts with " + limitsText(b.Limits)
+	quotas := quotasText(quotasIn(b))
+	switch {
+	case b.State == gatewayadmin.StateUnopened:
+		if left = ""; len(b.Limits) > 0 || quotas != "" {
+			left = "starts with " + limitsText(b.Limits) + quotas
 		}
+	case left == "no limit" && quotas != "":
+		left = strings.TrimPrefix(quotas, "; ")
+	default:
+		left += quotas
 	}
 	return []string{b.State, spent, left}
 }
@@ -259,7 +287,7 @@ func newRemoteGatewayShowCmd() *cobra.Command {
 					p.Header("LLM gateway: team " + team)
 					printGatewayAbove(p, v.Above)
 					p.KV("Members' own keys", onOff(v.MemberKeys))
-					p.KV("New members start with", limitsText(v.MemberLimits))
+					p.KV("New members start with", limitsText(v.MemberLimits)+quotasText(v.MemberQuotas))
 					printGatewayBudget(p, v.Budget)
 					var rows [][]string
 					for _, m := range v.Members {
@@ -398,18 +426,70 @@ func (a gatewayAmounts) over(cmd *cobra.Command, now map[ledger.Period]ledger.Mi
 	return limits, nil
 }
 
+// gatewayQuotas are the flags that set quotas: --calls-per-minute and
+// --searches-per-day.
+type gatewayQuotas map[ledger.Quota]*string
+
+var gatewayQuotaFlags = map[ledger.Quota]string{ledger.CallsPerMinute: "calls-per-minute", ledger.SearchesPerDay: "searches-per-day"}
+
+func (f gatewayQuotas) bind(cmd *cobra.Command) {
+	for quota, flag := range gatewayQuotaFlags {
+		f[quota] = cmd.Flags().String(flag, "", quotaName(quota)+" at most, or none")
+	}
+}
+
+// over returns what the flags say of the quotas now, nil when they say nothing:
+// the server then keeps those there are. One that is older than the quotas would
+// ignore them without a word, and known is false.
+func (f gatewayQuotas) over(cmd *cobra.Command, now map[ledger.Quota]int64, known bool) (map[ledger.Quota]int64, error) {
+	quotas, said := gatewayadmin.QuotasOf(now), false
+	for quota, text := range f {
+		flag := gatewayQuotaFlags[quota]
+		if !cmd.Flags().Changed(flag) {
+			continue
+		}
+		said = true
+		if *text == "none" {
+			delete(quotas, quota)
+			continue
+		}
+		n, err := strconv.ParseInt(*text, 10, 64)
+		if err != nil || n < 0 {
+			return nil, fmt.Errorf("--%s: %q is not a number of calls, nor none", flag, *text)
+		}
+		quotas[quota] = n
+	}
+	switch {
+	case !said:
+		return nil, nil
+	case !known:
+		return nil, errors.New("this instance does not know quotas: upgrade it first. Nothing was changed")
+	}
+	return quotas, nil
+}
+
+// quotasIn are the quotas that a view says.
+func quotasIn(b gatewayadmin.GatewayBudgetView) map[ledger.Quota]int64 {
+	out := map[ledger.Quota]int64{}
+	for _, q := range b.Quotas {
+		out[q.Quota] = q.Most
+	}
+	return out
+}
+
 func newRemoteGatewayLimitsCmd() *cobra.Command {
 	var budget gatewayBudgetFlags
 	var models []string
-	amounts := gatewayAmounts{}
+	amounts, quotas := gatewayAmounts{}, gatewayQuotas{}
 	cmd := &cobra.Command{
-		Use:   "limits " + gatewayBudgetUse + " [--day EUR] [--week EUR] [--month EUR] [--total EUR] [--models NAME,…]",
+		Use:   "limits " + gatewayBudgetUse + " [--day EUR] [--week EUR] [--month EUR] [--total EUR] [--calls-per-minute N] [--searches-per-day N] [--models NAME,…]",
 		Short: "Set the limits of a budget, and open it if nobody did; what you do not name is kept",
 		Long: `Set what a budget may spend per day, week and month, or in total, in euros before
 tax: "none" removes a limit, 0 admits only free calls. --models are the only models
 it may call; an empty value allows every one. What you do not name is kept.
 
-A limit applies to the next call, and to what the period already spent.`,
+A limit applies to the next call, and to what the period already spent. A quota, which
+bounds a number of calls, counts from when it is set: 0 admits none.`,
 		Args: cobra.NoArgs,
 		RunE: remoteRunE(func(cmd *cobra.Command, _ []string, c *cli.RemoteClient, p *cli.Printer) error {
 			base, now, err := budget.find(cmd, c)
@@ -420,6 +500,9 @@ A limit applies to the next call, and to what the period already spent.`,
 			if req.Limits, err = amounts.over(cmd, now.Limits); err != nil {
 				return err
 			}
+			if req.Quotas, err = quotas.over(cmd, quotasIn(now), now.Quotas != nil); err != nil {
+				return err
+			}
 			if cmd.Flags().Changed("models") {
 				req.Models = models
 			}
@@ -428,6 +511,7 @@ A limit applies to the next call, and to what the period already spent.`,
 	}
 	budget.bind(cmd)
 	amounts.bind(cmd)
+	quotas.bind(cmd)
 	cmd.Flags().StringSliceVar(&models, "models", nil, "The only models it may call; empty allows every one")
 	return cmd
 }
@@ -528,14 +612,14 @@ func newRemoteGatewayMemberKeysCmd() *cobra.Command {
 
 func newRemoteGatewayMemberLimitsCmd() *cobra.Command {
 	var team string
-	amounts := gatewayAmounts{}
+	amounts, quotas := gatewayAmounts{}, gatewayQuotas{}
 	cmd := &cobra.Command{
-		Use:   "member-limits --team ID [--day EUR] [--week EUR] [--month EUR] [--total EUR]",
+		Use:   "member-limits --team ID [--day EUR] [--week EUR] [--month EUR] [--total EUR] [--calls-per-minute N] [--searches-per-day N]",
 		Short: "Set the limits that a new member of a team starts with; what you do not name is kept",
 		Long: `Set the limits that a member of the team starts with when they get their first key,
-in euros before tax: "none" removes a limit, 0 admits only free calls. What you do not
-name is kept. A member who has a budget already keeps theirs: change it with
-"limits --team ID --member ID".`,
+in euros before tax: "none" removes a limit, 0 admits only free calls; a quota of 0
+admits none. What you do not name is kept. A member who has a budget already keeps
+theirs: change it with "limits --team ID --member ID".`,
 		Args: cobra.NoArgs,
 		RunE: remoteRunE(func(cmd *cobra.Command, _ []string, c *cli.RemoteClient, p *cli.Printer) error {
 			path := "/api/teams/" + url.PathEscape(team) + "/gateway"
@@ -547,7 +631,11 @@ name is kept. A member who has a budget already keeps theirs: change it with
 			if err != nil {
 				return err
 			}
-			raw, err := c.Call(cmd.Context(), "PUT", path+"/member-limits", gatewayadmin.GatewayMemberLimitsRequest{Rev: v.Budget.Rev, MemberLimits: limits}, nil)
+			paces, err := quotas.over(cmd, v.MemberQuotas, v.MemberQuotas != nil)
+			if err != nil {
+				return err
+			}
+			raw, err := c.Call(cmd.Context(), "PUT", path+"/member-limits", gatewayadmin.GatewayMemberLimitsRequest{Rev: v.Budget.Rev, MemberLimits: limits, MemberQuotas: paces}, nil)
 			if err != nil {
 				return err
 			}
@@ -555,15 +643,30 @@ name is kept. A member who has a budget already keeps theirs: change it with
 				cli.PrintRemoteJSON(p, raw)
 				return nil
 			}
-			p.KV("New members start with", limitsText(limits))
+			if paces == nil {
+				paces = v.MemberQuotas
+			}
+			p.KV("New members start with", limitsText(limits)+quotasText(paces))
 			return nil
 		}),
 	}
 	cmd.Flags().StringVar(&team, "team", "", "The team, by ID")
 	_ = cmd.MarkFlagRequired("team")
 	amounts.bind(cmd)
-	cmd.MarkFlagsOneRequired("day", "week", "month", "total")
+	quotas.bind(cmd)
+	cmd.MarkFlagsOneRequired("day", "week", "month", "total", "calls-per-minute", "searches-per-day")
 	return cmd
+}
+
+// quotasText is quotas after the limits of the same line, empty when there is none.
+func quotasText(quotas map[ledger.Quota]int64) string {
+	said := ""
+	for _, q := range ledger.Quotas {
+		if most, ok := quotas[q]; ok {
+			said += fmt.Sprintf("; %s: %d", strings.ToLower(quotaName(q)), most)
+		}
+	}
+	return said
 }
 
 // limitsText is limits on one line, the shortest period first.

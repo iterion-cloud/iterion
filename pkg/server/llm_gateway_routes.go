@@ -379,16 +379,33 @@ func (s *Server) answerGateway(w http.ResponseWriter, r *http.Request, read func
 	writeJSON(w, v)
 }
 
+// saysLimits refuses a request without its limits, which would remove them all: one
+// that names quotas alone may not know it.
+func (s *Server) saysLimits(w http.ResponseWriter, r *http.Request, field string, limits map[ledger.Period]ledger.Micros) bool {
+	if limits == nil {
+		s.httpErrorCode(w, r, http.StatusBadRequest, "gateway_invalid", "%s is missing: send those there are to keep them, or {} to remove them", field)
+	}
+	return limits != nil
+}
+
 func (s *Server) handleGatewayLimits(find gatewayFinder) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req gatewayadmin.GatewayLimitsRequest
-		if !decodeJSON(w, r, &req) {
+		if !decodeJSON(w, r, &req) || !s.saysLimits(w, r, "limits", req.Limits) {
 			return
 		}
-		s.decideGateway(w, r, find, "limits", map[string]any{"rev": req.Rev, "limits": gatewayadmin.AuditedLimits(req.Limits), "models": append([]string{}, req.Models...)},
-			func(ctx context.Context, a *gatewayadmin.Admin, id ledger.HolderID, _ string) error {
-				return a.Decide(ctx, id, req.Rev, func(d *ledger.Settings) { d.Limits, d.Models = maps.Clone(req.Limits), req.Models })
+		asked := map[string]any{"rev": req.Rev, "limits": gatewayadmin.AuditedLimits(req.Limits), "models": append([]string{}, req.Models...)}
+		if req.Quotas != nil {
+			asked["quotas"] = req.Quotas
+		}
+		s.decideGateway(w, r, find, "limits", asked, func(ctx context.Context, a *gatewayadmin.Admin, id ledger.HolderID, _ string) error {
+			return a.Decide(ctx, id, req.Rev, func(d *ledger.Settings) {
+				d.Limits, d.Models = maps.Clone(req.Limits), req.Models
+				if req.Quotas != nil {
+					d.Quotas = maps.Clone(req.Quotas)
+				}
 			})
+		})
 	}
 }
 
@@ -489,8 +506,17 @@ func (s *Server) handleGatewayMemberKeys(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) handleGatewayMemberLimits(w http.ResponseWriter, r *http.Request) {
 	var req gatewayadmin.GatewayMemberLimitsRequest
-	if decodeJSON(w, r, &req) {
-		s.decideForMembers(w, r, "member-limits", map[string]any{"rev": req.Rev, "member_limits": gatewayadmin.AuditedLimits(req.MemberLimits)}, req.Rev, func(d *ledger.Settings) { d.MemberLimits = maps.Clone(req.MemberLimits) })
+	if decodeJSON(w, r, &req) && s.saysLimits(w, r, "member_limits", req.MemberLimits) {
+		asked := map[string]any{"rev": req.Rev, "member_limits": gatewayadmin.AuditedLimits(req.MemberLimits)}
+		if req.MemberQuotas != nil {
+			asked["member_quotas"] = req.MemberQuotas
+		}
+		s.decideForMembers(w, r, "member-limits", asked, req.Rev, func(d *ledger.Settings) {
+			d.MemberLimits = maps.Clone(req.MemberLimits)
+			if req.MemberQuotas != nil {
+				d.MemberQuotas = maps.Clone(req.MemberQuotas)
+			}
+		})
 	}
 }
 
@@ -624,7 +650,7 @@ func (s *Server) handleGetTeamGateway(w http.ResponseWriter, r *http.Request) {
 	platform, org, h := accounts[ledger.Global], accounts[ledger.Org(t.OrgID)], accounts[ledger.Team(t.ID)]
 	v := gatewayadmin.GatewayTeamView{
 		TeamID: t.ID, Name: t.Name, OrgID: t.OrgID, BaseURL: s.cfg.LLMGateway.BaseURL(), Offered: offer.To(t.OrgID), Callable: offer.Through(t.OrgID, platform.Holder, org.Holder, h.Holder),
-		MemberKeys: h.MemberKeys, MemberLimits: gatewayadmin.LimitsOf(h.MemberLimits), Budget: gatewayadmin.BudgetOf(h), Members: []gatewayadmin.GatewayMemberLine{},
+		MemberKeys: h.MemberKeys, MemberLimits: gatewayadmin.LimitsOf(h.MemberLimits), MemberQuotas: gatewayadmin.QuotasOf(h.MemberQuotas), Budget: gatewayadmin.BudgetOf(h), Members: []gatewayadmin.GatewayMemberLine{},
 		Above: gatewayadmin.GatewayAbove{Platform: gatewayadmin.AboveOf(platform), Org: gatewayadmin.AboveOf(org)},
 	}
 	for _, user := range users {
@@ -701,12 +727,12 @@ func (s *Server) handleCreateGatewayKey(w http.ResponseWriter, r *http.Request) 
 		if req.Member == "" {
 			req.Member = id.UserID
 		}
-		if req.Member != id.UserID || req.Bot != "" || len(req.Limits) > 0 || len(req.Models) > 0 {
+		if req.Member != id.UserID || req.Bot != "" || len(req.Limits) > 0 || len(req.Models) > 0 || len(req.Quotas) > 0 {
 			s.httpErrorCode(w, r, http.StatusForbidden, "gateway_admin_required", "a member issues a key for themselves only, without limits of its own")
 			return
 		}
 	}
-	n := gatewayadmin.NewKey{Request: req.Request, Name: req.Name, Team: team, Member: req.Member, Bot: req.Bot, Own: b.grant == mfa.Participate, Settings: ledger.Settings{Limits: req.Limits, Models: req.Models}}
+	n := gatewayadmin.NewKey{Request: req.Request, Name: req.Name, Team: team, Member: req.Member, Bot: req.Bot, Own: b.grant == mfa.Participate, Settings: ledger.Settings{Limits: req.Limits, Models: req.Models, Quotas: req.Quotas}}
 	if req.ExpiresAt != nil {
 		n.Expires = req.ExpiresAt.UTC().Truncate(time.Millisecond)
 	}
@@ -714,7 +740,7 @@ func (s *Server) handleCreateGatewayKey(w http.ResponseWriter, r *http.Request) 
 	if b.holder = ledger.Team(team); req.Member != "" {
 		b.holder = ledger.Member(team, req.Member)
 	}
-	asked := map[string]any{"name": req.Name, "member": req.Member, "bot": req.Bot, "limits": gatewayadmin.AuditedLimits(req.Limits), "models": append([]string{}, req.Models...)}
+	asked := map[string]any{"name": req.Name, "member": req.Member, "bot": req.Bot, "limits": gatewayadmin.AuditedLimits(req.Limits), "models": append([]string{}, req.Models...), "quotas": gatewayadmin.QuotasOf(req.Quotas)}
 	var k catalog.Key
 	var secret string
 	made := s.gatewayWrite(w, r, "key-create", b, nil, asked, func(ctx context.Context, by string) (err error) {

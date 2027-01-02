@@ -107,8 +107,10 @@ test("a member creates a key once the team lets them, on a phone", async ({ serv
   await expect(page.getByRole("checkbox", { name: "Members may create their own keys" })).toBeChecked();
   await button(page, "Edit the default quota").click();
   await page.getByLabel("Monthly (€)").fill("50");
+  await page.getByLabel("Calls per minute").fill("30");
+  await fits(page);
   await button(page, "Save the default quota").click();
-  await page.getByText("€50.00 per month", { exact: true }).waitFor();
+  await page.getByText("€50.00 per month, 30 calls per minute", { exact: true }).waitFor();
 
   // The link to send is the page where they do it.
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: server.origin });
@@ -125,6 +127,7 @@ test("a member creates a key once the team lets them, on a phone", async ({ serv
   await button(page, "I saved it, close").click();
   await gone(page, secret);
   await page.getByRole("listitem").filter({ hasText: name }).waitFor();
+  await page.getByRole("list", { name: "Quotas" }).getByText("30 at most", { exact: true }).waitFor();
   await fits(page);
   await page.goto(`${server.origin}/studio/teams/${team}?tab=gateway`);
   await page.getByRole("listitem").filter({ hasText: name }).waitFor();

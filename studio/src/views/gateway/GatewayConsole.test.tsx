@@ -30,7 +30,7 @@ import OrgGatewayTab from "@/views/orgs/OrgGatewayTab";
 import { GatewayRole } from "@/views/admin/users/GatewayRole";
 
 const budget = (rev: number, limit?: number): GatewayBudget => ({
-  rev, state: rev === 0 ? "unopened" : "open", limits: limit === undefined ? {} : { month: limit }, models: [],
+  rev, state: rev === 0 ? "unopened" : "open", limits: limit === undefined ? {} : { month: limit }, models: [], quotas: [],
   windows: rev === 0 ? [] : [{ period: "month", window: "m202612", spent: 0, held: 0, top_up: 0, ...(limit === undefined ? {} : { limit, available: limit }) }],
 });
 const model = (over: Partial<GatewayModel> = {}): GatewayModel => ({
@@ -79,7 +79,7 @@ beforeEach(() => {
       return { from: "2026-12-01", to: "2026-12-31", today: "2026-12-31", zone: "UTC", by: [], counted_at: "2026-12-31T12:00:00Z", more: 0, lines: [], total: { ...NOTHING, amount: usage[path] ?? -1 } };
     }
     if (path === "/api/teams/t2/gateway") {
-      return { team_id: "t2", org_id: "o1", above: org.above, member_keys: true, budget: budget(6, 20e6), member_limits: {}, members: [], offered_models: ["deep"], callable_models: [] };
+      return { team_id: "t2", org_id: "o1", above: org.above, member_keys: true, budget: budget(6, 20e6), member_limits: {}, member_quotas: {}, members: [], offered_models: ["deep"], callable_models: [] };
     }
     if (path.startsWith("/api/gateway")) return structuredClone(platform[new URL(path, "http://x").searchParams.get("after") ?? ""]);
     throw new Error("unexpected " + path);
@@ -119,7 +119,7 @@ describe("the budgets of the platform", () => {
     type("Monthly (€)", "50");
     onWrite = () => budget(1, 50e6);
     await press("Save limits");
-    await waitFor(() => expect(writes).toEqual([["PUT", "/api/gateway/orgs/o2/limits", { rev: 0, limits: { month: 50e6 }, models: [] }]]));
+    await waitFor(() => expect(writes).toEqual([["PUT", "/api/gateway/orgs/o2/limits", { rev: 0, limits: { month: 50e6 }, quotas: {}, models: [] }]]));
   });
 
   it("change the budget an organization of another page has, and do not open it again", async () => {
@@ -342,7 +342,7 @@ describe("the organization's tab", () => {
     type("Monthly (€)", "10");
     onWrite = () => budget(1, 10e6);
     await press("Save limits");
-    await waitFor(() => expect(writes).toEqual([["PUT", "/api/orgs/o1/gateway/teams/t1/limits", { rev: 0, limits: { month: 10e6 }, models: [] }]]));
+    await waitFor(() => expect(writes).toEqual([["PUT", "/api/orgs/o1/gateway/teams/t1/limits", { rev: 0, limits: { month: 10e6 }, quotas: {}, models: [] }]]));
   });
 });
 

@@ -129,10 +129,17 @@ func TestMongoHoldsExactlyWhatTheExplanationAdmits(t *testing.T) {
 	calls := make([]Attempt, n)
 	ids := make([]HolderID, n)
 	docs := make([]any, n)
+	fresh := make([]bool, n)
 	for i := range n {
-		calls[i] = Attempt{ID: newID(), Windows: WindowsAt(now, time.UTC), Model: "m", Held: Micros(mrand.IntN(4))}
+		calls[i] = callAt(now, []Kind{"", KindSearch}[mrand.IntN(2)])
+		calls[i].Held = Micros(mrand.IntN(4))
 		ids[i] = Key(calls[i].ID)
-		docs[i] = anyHolder(ids[i], calls[i])
+		h := anyHolder(ids[i], calls[i])
+		docs[i] = h
+		calls[i].counts[ids[i]] = h.counted(calls[i])
+		if fresh[i] = mrand.IntN(3) > 0; !fresh[i] { // its quotas were not these when it was read
+			calls[i].counts[ids[i]] = calls[i].tallies[mrand.IntN(len(calls[i].tallies)+1):]
+		}
 	}
 	if _, err := m.holders.primary.InsertMany(t.Context(), docs); err != nil {
 		t.Fatal(err)
@@ -158,16 +165,23 @@ func TestMongoHoldsExactlyWhatTheExplanationAdmits(t *testing.T) {
 	seen := map[Reason]int{}
 	for i, id := range ids {
 		blocks := found[id].blocks(calls[i])
-		if held[i] != (len(blocks) == 0) {
-			t.Errorf("holder %+v: held=%v, but the explanation says %+v", docs[i], held[i], blocks)
+		paced := found[id].paced(calls[i])
+		if held[i] != (len(blocks) == 0 && paced) {
+			t.Errorf("holder %+v: held=%v, but the explanation says %+v, and its quotas admit the call: %v", docs[i], held[i], blocks, paced)
 		}
-		if len(blocks) == 0 {
-			seen["held"]++
-		} else {
+		if fresh[i] && paced != (len(found[id].outpaced(calls[i])) == 0) {
+			t.Errorf("holder %+v: its quotas admit the call: %v, but the explanation says %+v", docs[i], paced, found[id].outpaced(calls[i]))
+		}
+		switch {
+		case len(blocks) > 0:
 			seen[blocks[0].Reason]++
+		case !paced:
+			seen[ReasonQuota]++
+		default:
+			seen["held"]++
 		}
 	}
-	for _, r := range []Reason{"held", ReasonLimit, ReasonPaused, ReasonClosed, ReasonMissing, ReasonModel, ReasonWindowGone} {
+	for _, r := range []Reason{"held", ReasonLimit, ReasonPaused, ReasonClosed, ReasonMissing, ReasonModel, ReasonWindowGone, ReasonQuota} {
 		if seen[r] < 20 {
 			t.Errorf("only %d holders were %s: %v", seen[r], r, seen)
 		}
@@ -200,6 +214,15 @@ func anyHolder(id HolderID, a Attempt) Holder {
 		}
 		if mrand.IntN(2) == 0 {
 			h.Windows[w.Key] = Amounts{End: w.End, Spent: Micros(mrand.IntN(4)), Held: Micros(mrand.IntN(3)), TopUp: Micros(mrand.IntN(3))}
+		}
+	}
+	h.Quotas, h.Counts = map[Quota]int64{}, map[string]Count{}
+	for _, at := range tallies(KindSearch, a.At, time.UTC) {
+		if mrand.IntN(4) == 0 {
+			h.Quotas[at.quota] = mrand.Int64N(4)
+		}
+		if mrand.IntN(2) == 0 {
+			h.Counts[at.key] = Count{End: at.end, N: mrand.Int64N(4)}
 		}
 	}
 	return h

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -95,6 +96,30 @@ func TestABudgetTakesItsGesturesAtTheRevisionThatWasSeen(t *testing.T) {
 				t.Errorf("%s: limits: %+v, answered %+v", path, h, v)
 			}
 			do(409, "gateway_conflict", "limits", fmt.Sprintf(`{"rev":%d,"limits":{}}`, rev))
+			// A client that does not know the quotas leaves them as they are.
+			do(400, "gateway_invalid", "limits", fmt.Sprintf(`{"rev":%d,"limits":{},"quotas":{"calls_hour":1}}`, v.Rev))
+			// One that says quotas alone removes no limit by its silence.
+			do(400, "gateway_invalid", "limits", fmt.Sprintf(`{"rev":%d,"quotas":{"calls_minute":1}}`, v.Rev))
+			for _, c := range []struct {
+				sent string
+				want []gatewayadmin.GatewayQuotaView
+			}{
+				{`,"quotas":{"calls_minute":6,"searches_day":0}`, []gatewayadmin.GatewayQuotaView{{Quota: ledger.CallsPerMinute, Most: 6}, {Quota: ledger.SearchesPerDay}}},
+				{``, []gatewayadmin.GatewayQuotaView{{Quota: ledger.CallsPerMinute, Most: 6}, {Quota: ledger.SearchesPerDay}}},
+				{`,"quotas":{}`, []gatewayadmin.GatewayQuotaView{}},
+			} {
+				v = f.budget(do(200, "", "limits", fmt.Sprintf(`{"rev":%d,"limits":{"month":700,"total":0},"models":["m"]%s}`, v.Rev, c.sent)))
+				for i := range v.Quotas {
+					if v.Quotas[i].ResetsAt.IsZero() {
+						t.Errorf("%s: %s starts again at no time", path, v.Quotas[i].Quota)
+					}
+					v.Quotas[i].ResetsAt = time.Time{}
+				}
+				if !slices.Equal(v.Quotas, c.want) || v.Quotas == nil {
+					t.Errorf("%s: with %q the quotas are %+v, want %+v", path, c.sent, v.Quotas, c.want)
+				}
+			}
+			rev = v.Rev - 1
 			do(400, "gateway_invalid", "limits", fmt.Sprintf(`{"rev":%d,"limits":{"year":1}}`, v.Rev))
 
 			month := v.Windows[2]
@@ -158,9 +183,9 @@ func TestABudgetIsOpenedForWhoIsActiveInIterion(t *testing.T) {
 func TestAGatewayKeyIsShownOnce(t *testing.T) {
 	gatewayScenario(t, func(f *gatewayFixture) {
 		keys := "/api/teams/tx/gateway/keys"
-		w := f.wants(200, "", "teamadmin", "POST", keys, `{"request":"r1","name":"ci","bot":"seki","limits":{"month":9}}`)
+		w := f.wants(200, "", "teamadmin", "POST", keys, `{"request":"r1","name":"ci","bot":"seki","limits":{"month":9},"quotas":{"calls_minute":6}}`)
 		issued := policyResult[gatewayadmin.GatewayIssuedView](t, w)
-		if w.Header().Get("Cache-Control") != "no-store" || !strings.HasPrefix(issued.Secret, "itgw_") || issued.Key.Bot != "seki" || issued.Key.State != gatewayadmin.KeyActive || issued.Key.Budget.Limits[ledger.Month] != 9 {
+		if w.Header().Get("Cache-Control") != "no-store" || !strings.HasPrefix(issued.Secret, "itgw_") || issued.Key.Bot != "seki" || issued.Key.State != gatewayadmin.KeyActive || issued.Key.Budget.Limits[ledger.Month] != 9 || len(issued.Key.Budget.Quotas) != 1 || issued.Key.Budget.Quotas[0].Most != 6 {
 			t.Errorf("issued %+v", issued.Key)
 		}
 		secrets := []string{issued.Secret}
@@ -242,7 +267,7 @@ func TestAMemberIssuesTheirOwnKeyWhenTheTeamLetsThem(t *testing.T) {
 		}
 		for _, body := range []string{
 			`{"request":"r2","member":"` + f.ids["teamadmin"] + `"}`, `{"request":"r2","bot":"seki"}`,
-			`{"request":"r2","limits":{"month":1}}`, `{"request":"r2","models":["m"]}`,
+			`{"request":"r2","limits":{"month":1}}`, `{"request":"r2","models":["m"]}`, `{"request":"r2","quotas":{"calls_minute":1}}`,
 		} {
 			f.wants(403, "gateway_admin_required", "member", "POST", keys, body)
 		}
@@ -281,13 +306,15 @@ func TestANewMemberStartsWithTheLimitsOfTheTeam(t *testing.T) {
 		team, limits := ledger.Team("tx"), map[ledger.Period]ledger.Micros{ledger.Month: 50e6, ledger.Day: 0}
 		rev := f.holder(team).Rev
 		f.wants(400, "gateway_invalid", "teamadmin", "PUT", url, fmt.Sprintf(`{"rev":%d,"member_limits":{"year":1}}`, rev))
+		f.wants(400, "gateway_invalid", "teamadmin", "PUT", url, fmt.Sprintf(`{"rev":%d,"member_quotas":{"searches_day":1}}`, rev))
 		f.wants(409, "gateway_conflict", "teamadmin", "PUT", url, fmt.Sprintf(`{"rev":%d,"member_limits":{"month":1}}`, rev+7))
-		f.wants(200, "", "teamadmin", "PUT", url, fmt.Sprintf(`{"rev":%d,"member_limits":{"month":50000000,"day":0}}`, rev))
-		if rows := f.rows("tx", "llm_gateway.member_limits"); len(rows) != 1 || rows[0].ActorID != f.ids["teamadmin"] {
+		f.wants(200, "", "teamadmin", "PUT", url, fmt.Sprintf(`{"rev":%d,"member_limits":{"month":50000000,"day":0},"member_quotas":{"searches_day":40}}`, rev))
+		if rows := f.rows("tx", "llm_gateway.member_limits"); len(rows) != 1 || rows[0].ActorID != f.ids["teamadmin"] || !strings.Contains(fmt.Sprint(rows[0].Meta["asked"]), "member_quotas:map[searches_day:40]") {
 			t.Errorf("the audit has %+v", rows)
 		}
 		f.wants(200, "", "orgadmin", "PUT", "/api/orgs/ox/gateway/teams/tx/limits", fmt.Sprintf(`{"rev":%d,"limits":{"month":5}}`, rev+1))
-		if h := f.holder(team); !maps.Equal(h.MemberLimits, limits) || h.Limits[ledger.Month] != 5 {
+		quotas := map[ledger.Quota]int64{ledger.SearchesPerDay: 40}
+		if h := f.holder(team); !maps.Equal(h.MemberLimits, limits) || !maps.Equal(h.MemberQuotas, quotas) || h.Limits[ledger.Month] != 5 {
 			t.Fatalf("the team's settings are %+v", h.Settings)
 		}
 
@@ -300,14 +327,14 @@ func TestANewMemberStartsWithTheLimitsOfTheTeam(t *testing.T) {
 			return v, budgets
 		}
 		v, before := read()
-		if !maps.Equal(v.MemberLimits, limits) {
+		if !maps.Equal(v.MemberLimits, limits) || !maps.Equal(v.MemberQuotas, quotas) {
 			t.Errorf("the team reads %v for its new members", v.MemberLimits)
 		}
 		// The one who has a budget keeps it; the other is told what theirs will be.
 		if b := before[f.ids["member"]]; b.State != gatewayadmin.StateOpen || b.Limits[ledger.Month] != 1e6 {
 			t.Errorf("the member who had a budget has %+v", b)
 		}
-		if b := before[f.ids["viewer"]]; b.State != gatewayadmin.StateUnopened || b.Rev != 0 || !maps.Equal(b.Limits, limits) {
+		if b := before[f.ids["viewer"]]; b.State != gatewayadmin.StateUnopened || b.Rev != 0 || !maps.Equal(b.Limits, limits) || len(b.Quotas) != 1 || b.Quotas[0].Most != 40 {
 			t.Errorf("the member to come reads %+v", b)
 		}
 		// A pause of somebody who had nothing opens nothing, and its answer says the same.
@@ -322,12 +349,16 @@ func TestANewMemberStartsWithTheLimitsOfTheTeam(t *testing.T) {
 			t.Errorf("the member to come reads of theirs %+v", mine.Teams)
 		}
 		f.wants(200, "", "teamadmin", "POST", "/api/teams/tx/gateway/keys", `{"request":"r1","name":"n","member":"`+f.ids["viewer"]+`"}`)
-		if h := f.holder(ledger.Member("tx", f.ids["viewer"])); !maps.Equal(h.Limits, limits) || len(h.MemberLimits) != 0 {
+		if h := f.holder(ledger.Member("tx", f.ids["viewer"])); !maps.Equal(h.Limits, limits) || !maps.Equal(h.Quotas, quotas) || len(h.MemberLimits)+len(h.MemberQuotas) != 0 {
 			t.Errorf("the new member starts with %+v", h.Settings)
 		}
 		// Taken away, it leaves everybody where they are.
 		f.wants(200, "", "teamadmin", "PUT", url, fmt.Sprintf(`{"rev":%d,"member_limits":{}}`, rev+2))
-		if v, after := read(); v.MemberLimits == nil || len(v.MemberLimits) != 0 || !maps.Equal(after[f.ids["viewer"]].Limits, limits) {
+		if h := f.holder(team); !maps.Equal(h.MemberQuotas, quotas) {
+			t.Errorf("a client that does not know the quotas left %v", h.MemberQuotas)
+		}
+		f.wants(200, "", "teamadmin", "PUT", url, fmt.Sprintf(`{"rev":%d,"member_limits":{},"member_quotas":{}}`, rev+3))
+		if v, after := read(); len(v.MemberQuotas) != 0 || v.MemberLimits == nil || len(v.MemberLimits) != 0 || !maps.Equal(after[f.ids["viewer"]].Limits, limits) {
 			t.Errorf("without a default, the team reads %v and its member %+v", v.MemberLimits, after[f.ids["viewer"]])
 		}
 	})
@@ -391,6 +422,39 @@ func TestTheViewsOfEachLevel(t *testing.T) {
 			t.Errorf("a bound token paused another team: %d %s", w.Code, w.Body)
 		}
 	})
+}
+
+// Who decides first on a member may not know what the team gives its new members:
+// what the request does not say stays, and the audit says what it does.
+func TestAFirstDecisionOnAMemberStartsFromTheTeams(t *testing.T) {
+	for name, c := range map[string]struct {
+		quotas string
+		paused bool
+		want   map[ledger.Quota]int64
+	}{
+		"a client that does not know the quotas": {"", false, map[ledger.Quota]int64{ledger.CallsPerMinute: 30}},
+		"the same, on a member paused before":    {"", true, map[ledger.Quota]int64{ledger.CallsPerMinute: 30}},
+		"one that removes them":                  {`,"quotas":{}`, false, nil},
+		"one that says others":                   {`,"quotas":{"searches_day":2}`, true, map[ledger.Quota]int64{ledger.SearchesPerDay: 2}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gatewayScenario(t, func(f *gatewayFixture) {
+				team, member := f.holder(ledger.Team("tx")), ledger.Member("tx", f.ids["viewer"])
+				f.wants(200, "", "teamadmin", "PUT", "/api/teams/tx/gateway/member-limits", fmt.Sprintf(`{"rev":%d,"member_limits":{"month":50,"day":9},"member_quotas":{"calls_minute":30}}`, team.Rev))
+				one := "/api/teams/tx/gateway/members/" + f.ids["viewer"]
+				if c.paused {
+					f.wants(200, "", "teamadmin", "PUT", one+"/pause", `{"rev":0,"paused":true}`)
+				}
+				f.wants(200, "", "teamadmin", "PUT", one+"/limits", fmt.Sprintf(`{"rev":%d,"limits":{"month":60}%s}`, f.holder(member).Rev, c.quotas))
+				if h := f.holder(member); !maps.Equal(h.Quotas, c.want) || !maps.Equal(h.Limits, map[ledger.Period]ledger.Micros{ledger.Month: 60}) {
+					t.Errorf("the member starts with %+v", h.Settings)
+				}
+				if rows := f.rows("tx", "llm_gateway.limits"); len(rows) != 1 || strings.Contains(fmt.Sprint(rows[0].Meta["asked"]), "quotas:") != (c.quotas != "") {
+					t.Errorf("the audit has %+v", rows)
+				}
+			})
+		})
+	}
 }
 
 // The platform's list of organizations goes a page at a time.

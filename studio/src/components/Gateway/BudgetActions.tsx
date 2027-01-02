@@ -12,7 +12,7 @@ import type { BudgetWrites, GatewayBudget } from "@/api/llmGateway";
 import { hasStop, limited, periodName, type LimitedWindow } from "./budget";
 import { Changed } from "./Changed";
 import { LimitFields } from "./LimitFields";
-import { draftOf, limitsText, readLimits } from "./limits";
+import { boundsText, draftOf, readLimits } from "./limits";
 import { eurosText, formatEuros, formatLeft, parseEuros } from "./money";
 import { RowMenu, type RowAction } from "./RowMenu";
 import { useGatewayWrite, type GatewayWrite } from "./useGatewayWrite";
@@ -123,7 +123,7 @@ function LimitsDrawer({ who, budget, writes, offered, over, onClose }: Omit<Prop
               </div>
             }
           >
-            Now: {limitsText(budget.limits) || "no limit"}; {budget.models.length > 0 ? budget.models.join(", ") : "every model"}.
+            Now: {boundsText(budget) || "no limit"}; {budget.models.length > 0 ? budget.models.join(", ") : "every model"}.
           </InlineBanner>
         )}
         <LimitFields draft={draft} onChange={setDraft} offered={offered} />

@@ -10412,6 +10412,7 @@ export interface components {
                 [key: string]: number;
             };
             models: string[];
+            quotas: components["schemas"]["GatewayQuotaView"][];
             rev: number;
             state: string;
             stops?: components["schemas"]["GatewayStopView"][];
@@ -10457,6 +10458,9 @@ export interface components {
             member?: string;
             models?: string[];
             name: string;
+            quotas?: {
+                [key: string]: number;
+            };
             request: string;
         };
         GatewayEditKeyRequest: {
@@ -10495,6 +10499,9 @@ export interface components {
                 [key: string]: number;
             };
             models: string[];
+            quotas?: {
+                [key: string]: number;
+            };
             rev: number;
         };
         GatewayMemberKeysRequest: {
@@ -10503,6 +10510,9 @@ export interface components {
         };
         GatewayMemberLimitsRequest: {
             member_limits: {
+                [key: string]: number;
+            };
+            member_quotas?: {
                 [key: string]: number;
             };
             rev: number;
@@ -10631,6 +10641,13 @@ export interface components {
             credential_id: string;
             key_id: string;
         };
+        GatewayQuotaView: {
+            made: number;
+            most: number;
+            quota: string;
+            /** Format: date-time */
+            resets_at?: string;
+        };
         GatewayRateRequest: {
             rev: number;
             usd: number;
@@ -10668,6 +10685,9 @@ export interface components {
             callable_models: components["schemas"]["GatewayCallable"][];
             member_keys: boolean;
             member_limits: {
+                [key: string]: number;
+            };
+            member_quotas: {
                 [key: string]: number;
             };
             members: components["schemas"]["GatewayMemberLine"][];

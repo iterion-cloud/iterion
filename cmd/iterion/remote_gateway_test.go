@@ -32,6 +32,7 @@ func gatewayBudgetAt(rev int64) gatewayadmin.GatewayBudgetView {
 			{Period: ledger.Week, Window: "w20261228"},
 			{Period: ledger.Month, Window: "m202612", Limit: &limit, Available: &left, Spent: 37_654_322, ResetsAt: &ends},
 		},
+		Quotas: []gatewayadmin.GatewayQuotaView{{Quota: ledger.CallsPerMinute, Most: 6, Made: 4, ResetsAt: ends}},
 	}
 }
 
@@ -77,8 +78,18 @@ func (g *gatewayInstance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case "/api/orgs/o1/gateway":
 		answer(gatewayadmin.GatewayOrgView{OrgID: "o1", Above: gatewayadmin.GatewayAbove{Platform: gatewayadmin.StatePaused}, Budget: gatewayBudgetAt(2)})
+	case "/api/orgs/shut/gateway":
+		b := gatewayBudgetAt(2)
+		b.Quotas[0].Most = 0
+		answer(gatewayadmin.GatewayOrgView{OrgID: "shut", Budget: b})
+	case "/api/orgs/old/gateway": // an instance from before the quotas
+		b := gatewayBudgetAt(2)
+		b.Quotas = nil
+		answer(gatewayadmin.GatewayOrgView{OrgID: "old", Budget: b})
+	case "/api/teams/old/gateway":
+		answer(gatewayadmin.GatewayTeamView{TeamID: "old", MemberLimits: map[ledger.Period]ledger.Micros{}, Budget: gatewayBudgetAt(3)})
 	case "/api/teams/t1/gateway":
-		answer(gatewayadmin.GatewayTeamView{TeamID: "t1", OrgID: "o1", MemberLimits: map[ledger.Period]ledger.Micros{ledger.Month: 50e6, ledger.Total: 900e6}, Budget: gatewayBudgetAt(3), Members: []gatewayadmin.GatewayMemberLine{{UserID: "u0", Budget: gatewayadmin.GatewayBudgetView{State: gatewayadmin.StateUnopened, Limits: map[ledger.Period]ledger.Micros{ledger.Month: 30e6}}}, {UserID: "u1", Budget: gatewayBudgetAt(4)}}})
+		answer(gatewayadmin.GatewayTeamView{TeamID: "t1", OrgID: "o1", MemberLimits: map[ledger.Period]ledger.Micros{ledger.Month: 50e6, ledger.Total: 900e6}, MemberQuotas: map[ledger.Quota]int64{ledger.SearchesPerDay: 40}, Budget: gatewayBudgetAt(3), Members: []gatewayadmin.GatewayMemberLine{{UserID: "u0", Budget: gatewayadmin.GatewayBudgetView{State: gatewayadmin.StateUnopened, Limits: map[ledger.Period]ledger.Micros{ledger.Month: 30e6}, Quotas: []gatewayadmin.GatewayQuotaView{{Quota: ledger.CallsPerMinute, Most: 30}}}}, {UserID: "u1", Budget: gatewayBudgetAt(4)}}})
 	case "/api/teams/t1/gateway/keys":
 		if after := r.URL.Query().Get("after"); after == "" {
 			page := gatewayadmin.GatewayKeysView{Next: "k099"}
@@ -136,6 +147,10 @@ func TestRemoteGateway_AGestureIsOnTheBudgetThatWasRead(t *testing.T) {
 		{"limits --org o1 --week 10 --month none", `PUT /api/gateway/orgs/o1/limits {"rev":2,"limits":{"day":7,"week":10000000},"models":["m"]}`},
 		{"limits --org o1 --day 0 --models a,b", `PUT /api/gateway/orgs/o1/limits {"rev":2,"limits":{"day":0,"month":50000000},"models":["a","b"]}`},
 		{"limits --org o1 --models=", `PUT /api/gateway/orgs/o1/limits {"rev":2,"limits":{"day":7,"month":50000000},"models":[]}`},
+		{"limits --org o1 --searches-per-day 9", `PUT /api/gateway/orgs/o1/limits {"rev":2,"limits":{"day":7,"month":50000000},"models":["m"],"quotas":{"calls_minute":6,"searches_day":9}}`},
+		{"limits --org o1 --calls-per-minute none --searches-per-day 0", `PUT /api/gateway/orgs/o1/limits {"rev":2,"limits":{"day":7,"month":50000000},"models":["m"],"quotas":{"searches_day":0}}`},
+		{"limits --org o1 --calls-per-minute none", `PUT /api/gateway/orgs/o1/limits {"rev":2,"limits":{"day":7,"month":50000000},"models":["m"],"quotas":{}}`},
+		{"member-limits --team t1 --calls-per-minute 30", `PUT /api/teams/t1/gateway/member-limits {"rev":3,"member_limits":{"month":50000000,"total":900000000},"member_quotas":{"calls_minute":30,"searches_day":40}}`},
 		{"reopen --team t1 --member u1", `POST /api/teams/t1/gateway/members/u1/reopen {"rev":4}`},
 		{"member-keys on --team t1", `PUT /api/teams/t1/gateway/member-keys {"rev":3,"member_keys":true}`},
 		{"member-limits --team t1 --day 2.5 --total none", `PUT /api/teams/t1/gateway/member-limits {"rev":3,"member_limits":{"day":2500000,"month":50000000}}`},
@@ -158,6 +173,7 @@ func TestRemoteGateway_WhatIsNotClearWritesNothing(t *testing.T) {
 		"pause", "pause --platform --org o1", "pause --member u1", "pause --team t1 --member u1 --key k1", "pause --org o1 --key k1",
 		"pause --team t1 --member u9", "pause --team t1 --key k9", "top-up --org o1 --period week --amount 1", "top-up --org o1 --period year --amount 1",
 		"top-up --org o1", "top-up --org o1 --amount -1", "limits --org o1 --day lots", "limits --org o1 --day 0.0000001", "limits --org o1 --day 2000000000",
+		"limits --org o1 --calls-per-minute lots", "limits --org old --calls-per-minute 5", "member-limits --team old --calls-per-minute 5", "limits --org o1 --searches-per-day -1", "member-limits --team t1 --searches-per-day 1.5",
 		"keys edit k100 --team t1 --expires tomorrow", "keys revoke k9 --team t1", "keys list", "member-keys perhaps --team t1", "member-limits --team t1", "member-limits --month 5", "member-limits --team t1 --month lots", "show --platform --org o1",
 	} {
 		if writes, _, err := runRemoteGateway(t, strings.Fields(args)...); err == nil || len(writes) > 0 {
@@ -171,8 +187,9 @@ func TestRemoteGateway_Show(t *testing.T) {
 		"show":            {"exhausted: only free calls leave", "team Team (t1)", "50.00 €", "12.345678 €", "37.654322 €", "k001", "k002", "…wxyz"},
 		"show --platform": {"o1", "o2"},
 		"member-limits --team t1 --month none --total none --week 7": {"New members start with", "7.00 € per week"},
-		"show --org o1":              {"The platform", "paused: no call leaves"},
-		"show --team t1":             {"u1", "unopened", "starts with 30.00 € per month", "Members' own keys", "50.00 € per month, 900.00 € in total"},
+		"show --org o1":              {"The platform", "paused: no call leaves", "Calls per minute", "4 of 6, starts again at"},
+		"show --team t1":             {"u1", "unopened", "starts with 30.00 € per month; calls per minute: 30", "12.345678 € this month; calls per minute: 6", "Members' own keys", "50.00 € per month, 900.00 € in total; web searches per day: 40"},
+		"show --org shut":            {"0: none leaves"},
 		"keys list --team t1":        {"k000", "k100"},
 		"limits --platform --day 20": {"50.00 €"},
 	} {
@@ -191,6 +208,24 @@ func TestRemoteGateway_Show(t *testing.T) {
 	for _, args := range []string{"show", "show --platform", "show --org o1", "show --team t1", "keys list --team t1", "pause --platform"} {
 		if _, out, err := runRemoteGateway(t, strings.Fields(args)...); err != nil || !json.Valid([]byte(out)) {
 			t.Errorf("%s: %v, not JSON:\n%s", args, err, out)
+		}
+	}
+}
+
+// A budget without a limit is not free to call when a quota holds it back.
+func TestRemoteGateway_ALineSaysItsQuotas(t *testing.T) {
+	shut := []gatewayadmin.GatewayQuotaView{{Quota: ledger.CallsPerMinute}}
+	for _, c := range []struct {
+		b    gatewayadmin.GatewayBudgetView
+		want string
+	}{
+		{gatewayadmin.GatewayBudgetView{State: gatewayadmin.StateOpen, Quotas: shut}, "calls per minute: 0"},
+		{gatewayadmin.GatewayBudgetView{State: gatewayadmin.StateOpen}, "no limit"},
+		{gatewayadmin.GatewayBudgetView{State: gatewayadmin.StateUnopened, Quotas: shut}, "starts with no limit of their own; calls per minute: 0"},
+		{gatewayadmin.GatewayBudgetView{State: gatewayadmin.StateUnopened}, ""},
+	} {
+		if got := gatewayLine(c.b)[2]; got != c.want {
+			t.Errorf("%+v is said %q, want %q", c.b, got, c.want)
 		}
 	}
 }

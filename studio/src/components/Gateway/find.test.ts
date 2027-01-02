@@ -6,7 +6,7 @@ import { byBudget, byName, fullness, matches } from "./find";
 
 const window = (period: string, spent: number, limit?: number, held = 0) =>
   ({ period, window: period, spent, held, top_up: 0, ...(limit === undefined ? {} : { limit, available: limit - spent - held }) });
-const budget = (...windows: Array<ReturnType<typeof window>>): GatewayBudget => ({ rev: 1, state: "open", limits: {}, models: [], windows });
+const budget = (...windows: Array<ReturnType<typeof window>>): GatewayBudget => ({ rev: 1, state: "open", limits: {}, models: [], quotas: [], windows });
 
 describe("a search", () => {
   it.each([

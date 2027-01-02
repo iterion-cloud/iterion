@@ -96,6 +96,8 @@ The answer says why, and most tools show it:
 |---|---|
 | A budget has less left than the call may cost | It names the budget and when it starts again. For more, ask who decides it: an administrator of the team for yours or your key's, of the organization for the team's, of the platform for the organization's or the whole gateway's. A shorter answer costs less too |
 | A budget is paused | It names it as well: ask the same person |
+| A budget admits so many calls a minute, and they are used (429) | Wait until the time it says. A script that meets it often should slow down, or its budget needs a higher quota: ask the same person |
+| A budget admits no call, or no web search (403) | Waiting changes nothing: ask the same person |
 | The model is not one the key may call | Take a name from the page |
 | The key is refused | It was revoked, it expired or it is mistyped: look at it on the page |
 | The gateway cannot answer now | Try again a little later. The key is not at fault |
@@ -108,7 +110,8 @@ On the team's page, **LLM gateway**:
   the link to send them.
 - **Default quota of a new member** is what a member starts with when they get their
   first key. Without one, a single member can spend the whole budget of the team.
-  Changing it moves nobody who has a budget already: change those one by one.
+  Changing it moves nobody who has a budget already: change those one by one. It can
+  bound a number of calls per minute too, which stops a script that loops.
 - **New key** issues one for a member, a bot or a service, with limits of its own. For a
   member, prefer that they create it: nobody then has a secret to pass on.
 
@@ -124,6 +127,6 @@ a key is recorded apart from its name.
 
 The command line does the same but for what shows a secret:
 `iterion remote gateway member-keys on --team ID` and
-`iterion remote gateway member-limits --team ID --month 50`,
+`iterion remote gateway member-limits --team ID --month 50 --calls-per-minute 60`,
 `iterion remote gateway usage --team ID --by member,model`
 ([reference](cloud-cli.md)).

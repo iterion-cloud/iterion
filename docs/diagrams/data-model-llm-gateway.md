@@ -30,6 +30,8 @@ erDiagram
     object limits "micro-euros per day | week | month | total, absent = no limit"
     object stops "paused | ending-<end> | removed | account | inactive | unset: at, by; any of them refuses every call"
     string[] models "public names allowed, absent = all"
+    object quotas "calls_minute | searches_day: the most calls in a time, absent = no quota"
+    object n "per minute or day of a quota it has: n calls made, e end"
     object w "per window key: s spent, h held, t top-up, e end"
     object holds "per attempt id: a amount, w window keys"
     datetime cutoff "end of the latest window whose amounts were removed"
@@ -54,6 +56,7 @@ erDiagram
 - `stops.ending-<end>` is on a holder while iterion ends the access, one per end: it is replaced by the reason, or lifted.
 - A holder counts all four windows of a call, limited or not: a limit set in the middle of a month applies to what the month already spent.
 - `gateway_holders.w` keeps a window's amounts for a week after its end, then drops them and raises `cutoff` in the same write.
+- `gateway_holders.n` counts only for the quotas the holder has, and a sweep removes each count once its time is over by ten minutes. No cutoff protects it: it bounds a pace, not money.
 - `gateway_attempts.due` is no expiry index: a record goes 90 days after its call, and only once no holder has a hold for it.
 
 ## Block 2 — what the gateway serves, and to whom

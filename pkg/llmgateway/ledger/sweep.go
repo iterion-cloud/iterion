@@ -159,7 +159,7 @@ func (l *Ledger) prune(ctx context.Context, now time.Time, s *Swept) error {
 	if !due {
 		return nil
 	}
-	n, err := l.store.Prune(ctx, now.Add(-l.opt.WindowsKept))
+	n, err := l.store.Prune(ctx, now.Add(-l.opt.WindowsKept), now.Add(-countsKept))
 	s.Pruned = n
 	return err
 }

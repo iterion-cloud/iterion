@@ -157,6 +157,8 @@ type Call struct {
 	Holders []HolderID
 	// Model is the public model name the holders may restrict.
 	Model string
+	// Kind is empty for a completion.
+	Kind Kind
 	// Held is the most the call can cost.
 	Held Micros
 	// Terms are kept with the attempt.
@@ -201,7 +203,8 @@ func (l *Ledger) Admit(ctx context.Context, c Call) (Attempt, error) {
 	a := Attempt{
 		ID: newID(), State: Open, At: at.Truncate(time.Millisecond), Due: at.Add(l.opt.OpenFor),
 		Holders: slices.Clone(c.Holders), Windows: WindowsAt(at, l.opt.Location),
-		Model: c.Model, Held: c.Held, Terms: c.Terms,
+		Kind: c.Kind, Model: c.Model, Held: c.Held, Terms: c.Terms,
+		tallies: tallies(c.Kind, at, l.opt.Location), counts: map[HolderID][]tally{},
 	}
 	// A refusal a plain read already shows needs no record: a blocked key that
 	// insists costs reads, never writes on the holders everyone shares.
@@ -228,7 +231,7 @@ func (l *Ledger) Admit(ctx context.Context, c Call) (Attempt, error) {
 		return Attempt{}, err
 	}
 	// The room or the setting that was missing came back since.
-	r := &Refusal{}
+	r := &Refusal{At: a.At}
 	for _, h := range refused {
 		r.Blocks = append(r.Blocks, Block{Holder: h, Reason: ReasonContended, Required: a.Held})
 	}
@@ -290,14 +293,15 @@ func (l *Ledger) explain(ctx context.Context, a Attempt, holders []HolderID) err
 	if err != nil {
 		return unavailable("read the holders", err)
 	}
-	r := &Refusal{}
+	r := &Refusal{At: a.At}
 	for _, id := range holders {
 		h, ok := found[id]
 		if !ok {
 			r.Blocks = append(r.Blocks, Block{Holder: id, Reason: ReasonMissing, Required: a.Held})
 			continue
 		}
-		r.Blocks = append(r.Blocks, h.blocks(a)...)
+		r.Blocks = append(append(r.Blocks, h.blocks(a)...), h.outpaced(a)...)
+		a.counts[id] = h.counted(a)
 	}
 	if len(r.Blocks) == 0 {
 		return nil
@@ -373,6 +377,8 @@ type Account struct {
 	Holder
 	// Windows replaces the holder's amounts.
 	Windows []Standing
+	// Paces are its quotas, in the order of Quotas.
+	Paces []Pace
 }
 
 // Accounts returns the holders among ids that exist. It is a read: only Admit
@@ -388,7 +394,7 @@ func (l *Ledger) Accounts(ctx context.Context, ids ...HolderID) (map[HolderID]Ac
 	}
 	out := map[HolderID]Account{}
 	for id, h := range found {
-		a := Account{Holder: h}
+		a := Account{Holder: h, Paces: h.paces(now, l.opt.Location)}
 		for _, w := range WindowsAt(now, l.opt.Location) {
 			n := h.Windows[w.Key]
 			limit, limited := h.Limits[w.Period]

@@ -11,6 +11,14 @@ export const PERIOD_NAME: Record<Period, string> = { day: "Daily", week: "Weekly
 
 export const periodName = (p: string): string => PERIOD_NAME[p as Period] ?? p;
 
+/** QUOTAS are the numbers of calls that a budget can bound. */
+export const QUOTAS = ["calls_minute", "searches_day"] as const;
+export type Quota = (typeof QUOTAS)[number];
+
+const QUOTA_NAME: Record<Quota, string> = { calls_minute: "Calls per minute", searches_day: "Web searches per day" };
+
+export const quotaName = (q: string): string => QUOTA_NAME[q as Quota] ?? q;
+
 export type LimitedWindow = GatewayWindow & { limit: number; available: number };
 
 /** limited are the windows that have a limit, shortest first. */
@@ -49,6 +57,7 @@ const HOW: Record<string, string> = {
   closed: "is closed",
   unopened: "has no budget yet",
   exhausted: "has nothing left to spend for now",
+  blocked: "admits no call",
 };
 
 /** onlyFreeAbove reports whether calls that cost nothing still pass the budgets above. */

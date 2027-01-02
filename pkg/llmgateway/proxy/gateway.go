@@ -703,6 +703,8 @@ func refusedBy(r *ledger.Refusal) *Problem {
 		return &Problem{Status: http.StatusForbidden, Type: typePermission, Code: "model_not_allowed", Param: "model",
 			Message: "This key may not use this model. GET /v1/models lists those it may."}
 	case has(ledger.ReasonLimit, ledger.ReasonPaused):
+	case has(ledger.ReasonQuota):
+		return outpaced(r)
 	default:
 		return busy("The budgets are changing.")
 	}
@@ -727,6 +729,32 @@ func refusedBy(r *ledger.Refusal) *Problem {
 		p.Blocks = append(p.Blocks, by)
 	}
 	return p
+}
+
+// quotaNames say a quota to a client.
+var quotaNames = map[ledger.Quota]struct{ of, in string }{
+	ledger.CallsPerMinute: {"calls", "a minute"},
+	ledger.SearchesPerDay: {"web searches", "a day"},
+}
+
+// outpaced is the answer to a call that came too soon after others. It names the
+// quota that starts again last: no call passes before. None passes ever under a
+// quota of zero, and a client must not try again.
+func outpaced(r *ledger.Refusal) *Problem {
+	var last ledger.Block
+	for _, b := range r.Blocks {
+		switch {
+		case b.Reason != ledger.ReasonQuota:
+		case b.Most == 0:
+			return &Problem{Status: http.StatusForbidden, Type: typePermission, Code: "calls_not_allowed",
+				Message: fmt.Sprintf("The %s admits no %s.", scopeName(b.Holder), quotaNames[b.Quota].of)}
+		case b.ResetsAt.After(last.ResetsAt):
+			last = b
+		}
+	}
+	return &Problem{Status: http.StatusTooManyRequests, Type: typeRateLimit, Code: "rate_limit_exceeded",
+		Message:    fmt.Sprintf("The %s admits %d %s %s, and they are used. It starts again at %s.", scopeName(last.Holder), last.Most, quotaNames[last.Quota].of, quotaNames[last.Quota].in, last.ResetsAt.UTC().Format(time.RFC3339)),
+		RetryAfter: max(time.Second, last.ResetsAt.Sub(r.At))}
 }
 
 // accessClosed does not say what closed it: the client may be somebody who

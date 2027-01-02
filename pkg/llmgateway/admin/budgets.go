@@ -24,9 +24,10 @@ func invalid(format string, args ...any) error {
 }
 
 // Decide changes the settings of a budget at the revision rev, the one its
-// administrator saw; zero opens it. It is ErrGone unless iterion says that the
-// organization, the team or the member is active now, which is read after rev was:
-// see the package's comment.
+// administrator saw; zero opens it. The budget of a member that nobody opened
+// starts from what the team gives its new members, which its view says. It is
+// ErrGone unless iterion says that the organization, the team or the member is
+// active now, which is read after rev was: see the package's comment.
 func (a *Admin) Decide(ctx context.Context, id ledger.HolderID, rev int64, change func(*ledger.Settings)) error {
 	h, err := a.holder(ctx, id)
 	if err != nil {
@@ -34,6 +35,14 @@ func (a *Admin) Decide(ctx context.Context, id ledger.HolderID, rev int64, chang
 	}
 	if h.Rev != rev {
 		return fmt.Errorf("%w: %s", ledger.ErrConflict, id)
+	}
+	if member, ok := strings.CutPrefix(string(id), "member:"); ok && !h.Opened() {
+		team, _, _ := strings.Cut(member, "/")
+		t, err := a.holder(ctx, ledger.Team(team))
+		if err != nil {
+			return err
+		}
+		h.Settings = startOf(t)
 	}
 	change(&h.Settings)
 	if err := h.Validate(); err != nil {

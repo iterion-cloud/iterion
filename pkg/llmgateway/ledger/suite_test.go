@@ -107,6 +107,12 @@ func runSuite(t *testing.T, open func(*testing.T) rig) {
 		{"a sweep reaches every holder", testManyHolders},
 		{"a record outlives its holds", testRetention},
 		{"a removed window never reopens", testPrune},
+		{"a quota bounds the calls of everybody under its holder", testQuotas},
+		{"each time of a quota has a count of its own", testQuotaWindows},
+		{"quotas that change during an admission refuse it", testQuotaChangesMeanwhile},
+		{"past counts go, and nothing else with them", testQuotaPrune},
+		{"a sweep leaves the counts of the last minutes", testQuotaSweep},
+		{"a burst does not pass a quota", testQuotaBurst},
 		{"a removal never takes a window in use", testPruneRacesAHold},
 		{"a top-up never ends the total", testTopUpWindow},
 		{"settings apply to the next call", testSettingsDuringABurst},
@@ -393,7 +399,8 @@ func testRefusal(t *testing.T, s rig) {
 // testSettingsKept gives a holder every setting, as it is created and as it is
 // edited, then none.
 func testSettingsKept(t *testing.T, s rig) {
-	full := Settings{Limits: map[Period]Micros{Day: 1, Total: 0}, Models: []string{"m"}, MemberKeys: true, MemberLimits: map[Period]Micros{Week: 2, Total: 0}}
+	full := Settings{Limits: map[Period]Micros{Day: 1, Total: 0}, Models: []string{"m"}, MemberKeys: true, MemberLimits: map[Period]Micros{Week: 2, Total: 0},
+		Quotas: map[Quota]int64{CallsPerMinute: 0, SearchesPerDay: 9}, MemberQuotas: map[Quota]int64{SearchesPerDay: 4}}
 	for i := range reflect.TypeFor[Settings]().NumField() {
 		if reflect.ValueOf(full).Field(i).IsZero() {
 			t.Fatalf("this test leaves %s out", reflect.TypeFor[Settings]().Field(i).Name)
@@ -796,7 +803,7 @@ func testPrune(t *testing.T, s rig) {
 		}
 	}
 	// A window that still holds something stays, and so does its amount.
-	if n, err := s.Prune(t.Context(), now.AddDate(0, 0, -7)); err != nil || n != 0 {
+	if n, err := s.Prune(t.Context(), now.AddDate(0, 0, -7), now.AddDate(0, 0, -7)); err != nil || n != 0 {
 		t.Fatalf("pruned %d holders whose windows are in use, %v", n, err)
 	}
 	got := sweep(t, l)
@@ -880,7 +887,7 @@ func testTopUpWindow(t *testing.T, s rig) {
 func testPruneRacesAHold(t *testing.T, s rig) {
 	before := time.Now().AddDate(0, 0, -7)
 	kept, removed, lost := raceARemoval(t, s, "real", func(HolderID) error {
-		_, err := s.Prune(t.Context(), before)
+		_, err := s.Prune(t.Context(), before, before)
 		return err
 	})
 	t.Logf("the hold came first %d times, the removal %d", kept, removed)

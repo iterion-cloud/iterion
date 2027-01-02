@@ -44,7 +44,7 @@ func (m *Memory) Hold(_ context.Context, id HolderID, a Attempt) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	h, ok := m.holders[id]
-	if !ok || len(h.blocks(a)) > 0 {
+	if !ok || len(h.blocks(a)) > 0 || !h.paced(a) {
 		return false, nil
 	}
 	if _, ok := h.Holds[a.ID]; ok {
@@ -61,6 +61,9 @@ func (m *Memory) place(h Holder, a Attempt) {
 		n.End = w.End
 		n.Held += a.Held
 		h.Windows[w.Key] = n
+	}
+	for _, t := range a.counts[h.ID] {
+		h.Counts[t.key] = Count{End: t.end, N: h.Counts[t.key].N + 1}
 	}
 }
 
@@ -159,17 +162,21 @@ func (m *Memory) Remove(_ context.Context, id string) error {
 	return nil
 }
 
-func (m *Memory) Prune(_ context.Context, before time.Time) (int, error) {
+func (m *Memory) Prune(_ context.Context, before, counts time.Time) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	n := 0
 	for id, h := range m.holders {
 		keys, cutoff := h.prunable(before)
-		if len(keys) == 0 {
+		past := h.pastCounts(counts)
+		if len(keys)+len(past) == 0 {
 			continue
 		}
 		for _, k := range keys {
 			delete(h.Windows, k)
+		}
+		for _, k := range past {
+			delete(h.Counts, k)
 		}
 		if cutoff.After(h.Cutoff) {
 			h.Cutoff = cutoff
@@ -212,12 +219,14 @@ func (m *Memory) HoldersFrom(_ context.Context, prefix string, after HolderID, l
 
 func (s Settings) copy() Settings {
 	s.Limits, s.Models, s.MemberLimits = maps.Clone(s.Limits), slices.Clone(s.Models), maps.Clone(s.MemberLimits)
+	s.Quotas, s.MemberQuotas = maps.Clone(s.Quotas), maps.Clone(s.MemberQuotas)
 	return s
 }
 
 // copy is a holder its reader may change.
 func (h Holder) copy() Holder {
 	h.Settings, h.Windows, h.Stops, h.Holds = h.Settings.copy(), maps.Clone(h.Windows), maps.Clone(h.Stops), copyHolds(h.Holds)
+	h.Counts = maps.Clone(h.Counts)
 	return h
 }
 
@@ -230,7 +239,7 @@ func copyHolds(holds map[string]Hold) map[string]Hold {
 }
 
 func newHolder(id HolderID) Holder {
-	return Holder{ID: id, Windows: map[string]Amounts{}, Holds: map[string]Hold{}, Stops: map[Stop]Mark{}}
+	return Holder{ID: id, Windows: map[string]Amounts{}, Holds: map[string]Hold{}, Stops: map[Stop]Mark{}, Counts: map[string]Count{}}
 }
 
 // edit runs change on the holder id if its revision is rev.

@@ -25,7 +25,7 @@ import GatewayPanel from "@/views/account/GatewayPanel";
 const month = (limit: number, spent: number) =>
   ({ period: "month", window: "m202612", limit, available: limit - spent, spent, held: 0, top_up: 0, resets_at: aLiveExpiry() });
 const budget = (rev: number, limit = 100e6, spent = 0): GatewayBudget =>
-  ({ rev, state: "open", limits: { month: limit }, models: [], windows: [month(limit, spent)] });
+  ({ rev, state: "open", limits: { month: limit }, models: [], quotas: [], windows: [month(limit, spent)] });
 const key = (id: string, over: Partial<GatewayKey> = {}): GatewayKey =>
   ({ id, rev: 1, name: id, last4: "abcd", state: "active", created_at: "2026-12-01T00:00:00Z", budget: budget(1), ...over });
 
@@ -44,7 +44,7 @@ beforeEach(() => {
   team = {
     team_id: "t", org_id: "o", above: { platform: "open", org: "open" }, member_keys: false, budget: budget(3, 100e6, 12.5e6),
     members: [{ user_id: "u1", name: "Lucas", email: "lucas@example.org", budget: budget(7, 30e6) }], offered_models: ["m1", "m2"],
-    name: "Équipe Démo", member_limits: {}, callable_models: [callable("m1"), callable("m2", true)],
+    name: "Équipe Démo", member_limits: {}, member_quotas: {}, callable_models: [callable("m1"), callable("m2", true)],
     base_url: "https://llm.example.org/v1",
   };
   pages = { "": { keys: [key("ci")] } };
@@ -117,7 +117,7 @@ describe("the limits of a budget", () => {
     await press("Save limits");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(writes.map((w) => [w.path, w.body])).toEqual([7, 8].map((rev) =>
-      ["/api/teams/t/gateway/members/u1/limits", { rev, limits: { month: 50e6 }, models: [] }]));
+      ["/api/teams/t/gateway/members/u1/limits", { rev, limits: { month: 50e6 }, quotas: {}, models: [] }]));
   });
 
   it("are not sent when they cannot be read", async () => {
@@ -382,7 +382,7 @@ describe("a new key", () => {
     onWrite = () => issued;
     await press("Create the key");
     await screen.findByText(issued.secret);
-    expect(writes[0]?.body).toEqual({ request: expect.any(String), name: "docs", bot: "revi", limits: {}, models: [] });
+    expect(writes[0]?.body).toEqual({ request: expect.any(String), name: "docs", bot: "revi", limits: {}, quotas: {}, models: [] });
   });
 });
 
@@ -422,6 +422,29 @@ describe("the name of a new key", () => {
   });
 });
 
+describe("the quotas of a budget", () => {
+  it("say what a minute admits, and what a day has used", async () => {
+    team.budget = { ...team.budget, quotas: [{ quota: "calls_minute", most: 60, made: 60, resets_at: aLiveExpiry() }, { quota: "searches_day", most: 5, made: 3, resets_at: aLiveExpiry() }] };
+    show();
+    const quotas = await screen.findByRole("list", { name: "Quotas" });
+    expect(quotas.textContent).toMatch(/^Calls per minute: 60 at mostWeb searches per day: 3 of 5, starts again .+$/);
+  });
+
+  it("say that none is allowed, where nothing starts again", async () => {
+    team.budget = { ...team.budget, quotas: [{ quota: "calls_minute", most: 0, made: 0, resets_at: aLiveExpiry() }] };
+    show();
+    expect((await screen.findByRole("list", { name: "Quotas" })).textContent).toBe("Calls per minute: none allowed");
+  });
+
+  it("are in the lists, where a budget without a limit is not a free one", async () => {
+    const held = { ...budget(7), limits: {}, windows: [], quotas: [{ quota: "calls_minute", most: 0, made: 0, resets_at: aLiveExpiry() }] };
+    team.members = [{ user_id: "u1", name: "Lucas", email: "lucas@example.org", budget: held }];
+    show();
+    await screen.findByText("At most 0 calls per minute");
+    expect(screen.queryByText("No limit of its own")).toBeNull();
+  });
+});
+
 describe("the default quota of a new member", () => {
   it("says what its absence means, and is written over the revision that was read", async () => {
     show();
@@ -439,7 +462,23 @@ describe("the default quota of a new member", () => {
     await press("Save the default quota");
     await screen.findByText("€50.00 per month");
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(writes).toEqual([{ method: "PUT", path: "/api/teams/t/gateway/member-limits", body: { rev: 3, member_limits: { month: 50e6 } } }]);
+    expect(writes).toEqual([{ method: "PUT", path: "/api/teams/t/gateway/member-limits", body: { rev: 3, member_limits: { month: 50e6 }, member_quotas: {} } }]);
+  });
+
+  it("bounds a number of calls too, which limits no spending", async () => {
+    team = { ...team, member_quotas: { calls_minute: 30 } };
+    show();
+    await screen.findByText(/30 calls per minute, and no limit in euros/);
+    await press("Edit the default quota");
+    expect((screen.getByLabelText("Calls per minute") as HTMLInputElement).value).toBe("30");
+    type("Calls per minute", "");
+    type("Web searches per day", "many");
+    await press("Save the default quota");
+    await screen.findByText(/Web searches per day: write a whole number/);
+    expect(writes).toEqual([]);
+    type("Web searches per day", "40");
+    await press("Save the default quota");
+    await waitFor(() => expect(writes[0]?.body).toEqual({ rev: 3, member_limits: {}, member_quotas: { searches_day: 40 } }));
   });
 
   it("is never written over a change unseen", async () => {
@@ -454,11 +493,11 @@ describe("the default quota of a new member", () => {
     expect((screen.getByLabelText("Daily (€)") as HTMLInputElement).value).toBe("2");
     expect((screen.getByLabelText("Weekly (€)") as HTMLInputElement).value).toBe("");
     await press("Save the default quota");
-    await waitFor(() => expect(writes[0]?.body).toEqual({ rev: 4, member_limits: { day: 2e6 } }));
+    await waitFor(() => expect(writes[0]?.body).toEqual({ rev: 4, member_limits: { day: 2e6 }, member_quotas: {} }));
   });
 
   it("is what the form of a member without a key starts from", async () => {
-    const coming: GatewayBudget = { rev: 0, state: "unopened", limits: { month: 50e6, total: 900e6 }, models: [], windows: [] };
+    const coming: GatewayBudget = { rev: 0, state: "unopened", limits: { month: 50e6, total: 900e6 }, models: [], quotas: [], windows: [] };
     team.members = [{ user_id: "u1", name: "Lucas", budget: coming }, { user_id: "u2", name: "Emma", budget: { ...coming, limits: {} } }];
     show();
     await screen.findByText("No key yet. Starts with €50.00 per month, €900.00 in total.");
@@ -466,7 +505,7 @@ describe("the default quota of a new member", () => {
     await press("Limits of Lucas");
     type("Daily (€)", "5");
     await press("Save limits");
-    await waitFor(() => expect(writes[0]?.body).toEqual({ rev: 0, limits: { day: 5e6, month: 50e6, total: 900e6 }, models: [] }));
+    await waitFor(() => expect(writes[0]?.body).toEqual({ rev: 0, limits: { day: 5e6, month: 50e6, total: 900e6 }, quotas: {}, models: [] }));
   });
 });
 
@@ -802,7 +841,7 @@ describe("a list that could not be read again", () => {
 
 describe("a team without access", () => {
   it("is told who gives it", async () => {
-    team.budget = { rev: 0, state: "unopened", limits: {}, models: [], windows: [] };
+    team.budget = { rev: 0, state: "unopened", limits: {}, models: [], quotas: [], windows: [] };
     show();
     await screen.findByText("Not open to this team");
     expect(screen.queryByRole("button", { name: "New key" })).toBeNull();
@@ -862,7 +901,7 @@ describe("the page of a member", () => {
     [{ month: 50e6 }, "Your first key comes with €50.00 per month."],
     [{}, "Your first key comes without a limit of your own."],
   ])("says what a first key comes with: %o", async (limits, said) => {
-    team.members = [{ user_id: "u1", name: "Lucas", budget: { rev: 0, state: "unopened", limits, models: [], windows: [] } }];
+    team.members = [{ user_id: "u1", name: "Lucas", budget: { rev: 0, state: "unopened", limits, models: [], quotas: [], windows: [] } }];
     show(<GatewayPanel />);
     await screen.findByText(said);
     expect(screen.queryByText(/spent this month/)).toBeNull();

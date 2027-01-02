@@ -155,10 +155,18 @@ type windowEntry struct {
 	ResetsAt  *time.Time `json:"resets_at"`
 }
 
+type quotaEntry struct {
+	Quota    string    `json:"quota"`
+	Limit    int64     `json:"limit"`
+	Used     int64     `json:"used"`
+	ResetsAt time.Time `json:"resets_at"`
+}
+
 type holderEntry struct {
 	Scope   string        `json:"scope"`
 	Paused  bool          `json:"paused"`
 	Windows []windowEntry `json:"windows"`
+	Quotas  []quotaEntry  `json:"quotas"`
 }
 
 // usage tells a key what it spent and may still spend, and its member the same.
@@ -178,7 +186,7 @@ func (g *Gateway) usage(w http.ResponseWriter, r *http.Request) {
 	out := []holderEntry{}
 	for _, h := range own {
 		_, paused := accounts[h].Stops[ledger.StopPaused]
-		e := holderEntry{Scope: scope(h), Paused: paused, Windows: []windowEntry{}}
+		e := holderEntry{Scope: scope(h), Paused: paused, Windows: []windowEntry{}, Quotas: []quotaEntry{}}
 		for _, s := range accounts[h].Windows {
 			we := windowEntry{Period: string(s.Period), Spent: euroString(s.Spent), Held: euroString(s.Held)}
 			if s.Limited {
@@ -190,6 +198,9 @@ func (g *Gateway) usage(w http.ResponseWriter, r *http.Request) {
 				we.ResetsAt = &at
 			}
 			e.Windows = append(e.Windows, we)
+		}
+		for _, p := range accounts[h].Paces {
+			e.Quotas = append(e.Quotas, quotaEntry{Quota: string(p.Quota), Limit: p.Most, Used: p.Made, ResetsAt: p.ResetsAt.UTC()})
 		}
 		out = append(out, e)
 	}

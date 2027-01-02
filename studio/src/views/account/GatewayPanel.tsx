@@ -12,7 +12,7 @@ import { Connect } from "@/components/Gateway/Connect";
 import { CreateKeyDrawer } from "@/components/Gateway/CreateKeyDrawer";
 import { KeyList } from "@/components/Gateway/KeyList";
 import { KeyPages } from "@/components/Gateway/KeyPages";
-import { limitsText } from "@/components/Gateway/limits";
+import { boundsText } from "@/components/Gateway/limits";
 import { ReadFailure } from "@/components/Gateway/ReadFailure";
 import { SecretDialog } from "@/components/Gateway/SecretDialog";
 import { Usage } from "@/components/Gateway/Usage";
@@ -86,8 +86,8 @@ function TeamCard({ t, baseURL }: { t: GatewayMyTeam; baseURL?: string }) {
         <h4 className="text-sm font-medium">Your budget</h4>
         {t.budget.state === "unopened" ? (
           <p className="text-sm text-fg-muted">
-            {limitsText(t.budget.limits)
-              ? `Your first key comes with ${limitsText(t.budget.limits)}.`
+            {boundsText(t.budget)
+              ? `Your first key comes with ${boundsText(t.budget)}.`
               : "Your first key comes without a limit of your own."}
           </p>
         ) : (

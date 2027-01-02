@@ -6,8 +6,7 @@ and `pkg/llmgateway`, or what holds its budgets. The decision is
 the documents are drawn in
 [data-model-llm-gateway.md](../../diagrams/data-model-llm-gateway.md). The
 service exists, with one provider per model, and iterion administers it: routes,
-`iterion remote gateway`, and the studio's pages. Its place in the chart does not
-exist.
+`iterion remote gateway`, and the studio's pages. The chart deploys it, as an option.
 
 | Package | What it holds |
 |---|---|
@@ -89,6 +88,12 @@ second, the database's clock goes stale and the ledger stops admitting calls.
   spares the shared documents a refusal it already shows. `Holder.blocks` and
   the filter of `Mongo.Hold` are one rule written twice;
   `TestMongoHoldsExactlyWhatTheExplanationAdmits` compares them.
+- **A quota bounds a pace, never money** ([ADR-198](../../adr/198-the-llm-gateway-searches-the-web-and-bounds-how-many-calls-are-made.md)).
+  `quotas.go` counts in the write that holds, on the holders that have the quota
+  alone, and gives nothing back. A limit that must hold exactly is not a quota.
+- **Every call writes the platform's holder.** One more condition in the filter of
+  `Hold` costs a tenth of the calls a second, on holders that do not need it too: run
+  `BenchmarkMongoReplicas` before and after, in turns.
 - **A removed window never reopens.** `Prune` raises the holder's cutoff in the
   write that removes the amounts, and no hold enters a window that ended by it.
 - **The sweep reads the holds, then their records.** A record is inserted before

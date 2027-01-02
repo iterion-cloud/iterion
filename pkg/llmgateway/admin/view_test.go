@@ -52,10 +52,12 @@ func TestAnAuditRowSaysWhatAnAdministratorDecided(t *testing.T) {
 	h := ledger.Holder{Rev: 4, Settings: ledger.Settings{
 		Limits: map[ledger.Period]ledger.Micros{ledger.Day: 1}, Models: []string{"m"},
 		MemberKeys: true, MemberLimits: map[ledger.Period]ledger.Micros{ledger.Month: 2},
+		Quotas: map[ledger.Quota]int64{ledger.CallsPerMinute: 3}, MemberQuotas: map[ledger.Quota]int64{ledger.SearchesPerDay: 4},
 	}}
 	want := map[string]any{
 		"rev": int64(4), "state": StateOpen, "limits": map[string]any{"day": int64(1)}, "models": []string{"m"},
 		"member_keys": true, "member_limits": map[string]any{"month": int64(2)},
+		"quotas": map[ledger.Quota]int64{ledger.CallsPerMinute: 3}, "member_quotas": map[ledger.Quota]int64{ledger.SearchesPerDay: 4},
 	}
 	if got := Audited(h); !reflect.DeepEqual(got, want) {
 		t.Errorf("%v, want %v", got, want)
@@ -70,6 +72,11 @@ func TestTheStateOfABudgetAbove(t *testing.T) {
 	window := func(limited bool, limit, spent, held ledger.Micros) ledger.Standing {
 		return ledger.Standing{Limited: limited, Limit: limit, Spent: spent, Held: held}
 	}
+	quota := func(q ledger.Quota, most int64) ledger.Holder {
+		h := holder
+		h.Quotas = map[ledger.Quota]int64{q: most}
+		return h
+	}
 	for name, c := range map[string]struct {
 		a    ledger.Account
 		want string
@@ -80,6 +87,9 @@ func TestTheStateOfABudgetAbove(t *testing.T) {
 		"a limit of zero":        {ledger.Account{Holder: holder, Windows: []ledger.Standing{window(true, 0, 0, 0)}}, StateExhausted},
 		"paused, and spent":      {ledger.Account{Holder: paused, Windows: []ledger.Standing{window(true, 1, 1, 0)}}, StatePaused},
 		"a budget nobody opened": {ledger.Account{}, StateUnopened},
+		"no call, and spent":     {ledger.Account{Holder: quota(ledger.CallsPerMinute, 0), Windows: []ledger.Standing{window(true, 1, 1, 0)}}, StateBlocked},
+		"one call a minute":      {ledger.Account{Holder: quota(ledger.CallsPerMinute, 1)}, StateOpen},
+		"no search":              {ledger.Account{Holder: quota(ledger.SearchesPerDay, 0)}, StateOpen},
 	} {
 		if got := AboveOf(c.a); got != c.want {
 			t.Errorf("%s: %s, want %s", name, got, c.want)

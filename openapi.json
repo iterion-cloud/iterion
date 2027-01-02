@@ -3079,6 +3079,12 @@
             },
             "type": "array"
           },
+          "quotas": {
+            "items": {
+              "$ref": "#/components/schemas/GatewayQuotaView"
+            },
+            "type": "array"
+          },
           "rev": {
             "type": "integer"
           },
@@ -3103,7 +3109,8 @@
           "state",
           "limits",
           "models",
-          "windows"
+          "windows",
+          "quotas"
         ],
         "type": "object"
       },
@@ -3247,6 +3254,12 @@
           "name": {
             "type": "string"
           },
+          "quotas": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          },
           "request": {
             "type": "string"
           }
@@ -3374,6 +3387,12 @@
             },
             "type": "array"
           },
+          "quotas": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          },
           "rev": {
             "type": "integer"
           }
@@ -3403,6 +3422,12 @@
       "GatewayMemberLimitsRequest": {
         "properties": {
           "member_limits": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "member_quotas": {
             "additionalProperties": {
               "type": "integer"
             },
@@ -3900,6 +3925,29 @@
         ],
         "type": "object"
       },
+      "GatewayQuotaView": {
+        "properties": {
+          "made": {
+            "type": "integer"
+          },
+          "most": {
+            "type": "integer"
+          },
+          "quota": {
+            "type": "string"
+          },
+          "resets_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "quota",
+          "most",
+          "made"
+        ],
+        "type": "object"
+      },
       "GatewayRateRequest": {
         "properties": {
           "rev": {
@@ -4030,6 +4078,12 @@
             },
             "type": "object"
           },
+          "member_quotas": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          },
           "members": {
             "items": {
               "$ref": "#/components/schemas/GatewayMemberLine"
@@ -4058,6 +4112,7 @@
           "above",
           "member_keys",
           "member_limits",
+          "member_quotas",
           "budget",
           "members",
           "offered_models",

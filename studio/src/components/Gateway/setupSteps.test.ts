@@ -4,7 +4,7 @@ import type { GatewayCatalog, GatewayModel, GatewayPlatform, GatewayProvider } f
 
 import { setupSteps } from "./setupSteps";
 
-const budget = (state: string, ...models: string[]): GatewayPlatform["budget"] => ({ rev: 1, state, limits: {}, models, windows: [] });
+const budget = (state: string, ...models: string[]): GatewayPlatform["budget"] => ({ rev: 1, state, limits: {}, models, quotas: [], windows: [] });
 const provider = (enabled: boolean, ...orgs: string[]) => ({ id: "scw", enabled, all_orgs: orgs.length === 0, orgs }) as unknown as GatewayProvider;
 const model = (name: string, enabled: boolean, ...lacks: string[]) => ({ name, provider: "scw", enabled, lacks }) as GatewayModel;
 const catalog = (providers: GatewayProvider[], models: GatewayModel[]): GatewayCatalog => ({ providers, models, rate: { rev: 0, usd: 0 } });

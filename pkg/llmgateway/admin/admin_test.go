@@ -566,7 +566,7 @@ func TestANewMemberStartsWithTheTeamsLimits(t *testing.T) {
 	}
 	open := func(r *rig) { r.must(r.OpenMember(r.Context(), "t1", "u1")) }
 	own := func(r *rig) {
-		r.must(r.Decide(r.Context(), member, r.read(member).Rev, func(s *ledger.Settings) { s.Models = []string{"m"} }))
+		r.must(r.Decide(r.Context(), member, r.read(member).Rev, func(s *ledger.Settings) { s.Limits, s.Models = nil, []string{"m"} }))
 	}
 	for name, c := range map[string]struct {
 		play func(*rig)

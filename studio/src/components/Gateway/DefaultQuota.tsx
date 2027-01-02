@@ -6,34 +6,45 @@ import { InlineBanner } from "@/components/ui/InlineBanner";
 import { setMemberLimits } from "@/api/llmGateway";
 
 import { Changed } from "./Changed";
-import { AmountFields } from "./LimitFields";
-import { amountsOf, limitsText, readAmounts } from "./limits";
+import { AmountFields, QuotaFields } from "./LimitFields";
+import { amountsOf, countsOf, limitsText, quotasText, readAmounts, readCounts } from "./limits";
 import { useGatewayWrite } from "./useGatewayWrite";
 
-/** DefaultQuota says and edits the limits that a new member of a team starts with. */
-export function DefaultQuota({ team, rev, limits }: { team: string; rev: number; limits: Record<string, number> }) {
+interface Props {
+  team: string;
+  rev: number;
+  limits: Record<string, number>;
+  quotas: Record<string, number>;
+}
+
+/** DefaultQuota says and edits the limits and the quotas that a new member of a team starts with. */
+export function DefaultQuota({ team, rev, limits, quotas }: Props) {
   const [editing, setEditing] = useState(false);
-  const said = limitsText(limits);
+  const spending = limitsText(limits);
+  const calls = quotasText(quotas);
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-border-subtle bg-surface-0 px-3 py-2">
       <p className="text-xs">
         <span className="text-fg-muted">Default quota of a new member: </span>
-        {said ? (
-          <span className="font-medium">{said}</span>
+        {spending ? (
+          <span className="font-medium">{[spending, calls].filter(Boolean).join(", ")}</span>
         ) : (
-          <span className="text-warning-fg">none. One of them alone may spend the whole budget of the team.</span>
+          <span className="text-warning-fg">
+            {calls ? `${calls}, and no limit in euros` : "none"}. One of them alone may spend the whole budget of the team.
+          </span>
         )}
       </p>
       <Button size="sm" aria-label="Edit the default quota" onClick={() => setEditing(true)}>Edit</Button>
-      {editing && <QuotaDrawer team={team} rev={rev} limits={limits} onClose={() => setEditing(false)} />}
+      {editing && <QuotaDrawer team={team} rev={rev} limits={limits} quotas={quotas} onClose={() => setEditing(false)} />}
     </div>
   );
 }
 
-function QuotaDrawer({ team, rev, limits, onClose }: { team: string; rev: number; limits: Record<string, number>; onClose: () => void }) {
+function QuotaDrawer({ team, rev, limits, quotas, onClose }: Props & { onClose: () => void }) {
   // The revision is the one of the team's budget: any decision on it raises it.
   const [opened, setOpened] = useState(rev);
   const [amounts, setAmounts] = useState(() => amountsOf(limits));
+  const [counts, setCounts] = useState(() => countsOf(quotas));
   const [invalid, setInvalid] = useState<string | null>(null);
   const { busy, failure, run } = useGatewayWrite();
   const changed = rev !== opened;
@@ -44,8 +55,13 @@ function QuotaDrawer({ team, rev, limits, onClose }: { team: string; rev: number
       setInvalid(read.error);
       return;
     }
+    const counted = readCounts(counts);
+    if ("error" in counted) {
+      setInvalid(counted.error);
+      return;
+    }
     setInvalid(null);
-    if (await run(() => setMemberLimits(team, opened, read.limits))) onClose();
+    if (await run(() => setMemberLimits(team, opened, read.limits, counted.quotas))) onClose();
   };
 
   return (
@@ -62,8 +78,9 @@ function QuotaDrawer({ team, rev, limits, onClose }: { team: string; rev: number
       }
     >
       <div className="space-y-4">
-        {changed && <Changed what="team's budget" onTake={() => { setOpened(rev); setAmounts(amountsOf(limits)); }} />}
+        {changed && <Changed what="team's budget" onTake={() => { setOpened(rev); setAmounts(amountsOf(limits)); setCounts(countsOf(quotas)); }} />}
         <AmountFields amounts={amounts} onChange={setAmounts} />
+        <QuotaFields counts={counts} onChange={setCounts} />
         {invalid && <InlineBanner tone="danger" layout="inline">{invalid}</InlineBanner>}
         {failure && !changed && <InlineBanner tone="danger" layout="inline">{failure.text}</InlineBanner>}
       </div>

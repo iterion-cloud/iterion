@@ -48,6 +48,8 @@ const (
 	// StateExhausted is said of a budget above another alone: it is open, and one of
 	// its limits has nothing left now. Only free calls leave.
 	StateExhausted = "exhausted"
+	// StateBlocked is said like StateExhausted: a quota of the budget admits no call.
+	StateBlocked = "blocked"
 )
 
 // GatewayBudgetView is one budget of the LLM gateway.
@@ -64,6 +66,17 @@ type GatewayBudgetView struct {
 	// Models are the only ones it may call; empty allows all.
 	Models  []string            `json:"models"`
 	Windows []GatewayWindowView `json:"windows"`
+	// Quotas are the numbers of calls it bounds, in the order of ledger.Quotas.
+	Quotas []GatewayQuotaView `json:"quotas"`
+}
+
+// GatewayQuotaView is a number of calls that a budget bounds, and how many were
+// made. ResetsAt is absent from one that nobody uses yet.
+type GatewayQuotaView struct {
+	Quota    ledger.Quota `json:"quota"`
+	Most     int64        `json:"most"`
+	Made     int64        `json:"made"`
+	ResetsAt time.Time    `json:"resets_at,omitzero" openapi:"optional"`
 }
 
 func StateOf(h ledger.Holder) string {
@@ -102,7 +115,7 @@ func stopsOf(h ledger.Holder) []GatewayStopView {
 func BudgetOf(a ledger.Account) GatewayBudgetView {
 	v := GatewayBudgetView{
 		Rev: a.Rev, State: StateOf(a.Holder), Stops: stopsOf(a.Holder),
-		Limits: LimitsOf(a.Limits), Models: append([]string{}, a.Models...), Windows: []GatewayWindowView{},
+		Limits: LimitsOf(a.Limits), Models: append([]string{}, a.Models...), Windows: []GatewayWindowView{}, Quotas: []GatewayQuotaView{},
 	}
 	for _, w := range a.Windows {
 		line := GatewayWindowView{Period: w.Period, Window: w.Window, TopUp: w.TopUp, Spent: w.Spent, Held: w.Held}
@@ -115,6 +128,9 @@ func BudgetOf(a ledger.Account) GatewayBudgetView {
 		}
 		v.Windows = append(v.Windows, line)
 	}
+	for _, p := range a.Paces {
+		v.Quotas = append(v.Quotas, GatewayQuotaView{Quota: p.Quota, Most: p.Most, Made: p.Made, ResetsAt: p.ResetsAt})
+	}
 	return v
 }
 
@@ -123,7 +139,12 @@ func BudgetOf(a ledger.Account) GatewayBudgetView {
 func MemberBudgetOf(team ledger.Holder, member ledger.Account) GatewayBudgetView {
 	v := BudgetOf(member)
 	if v.State == StateUnopened {
-		v.Limits = LimitsOf(team.MemberLimits)
+		v.Limits, v.Quotas = LimitsOf(team.MemberLimits), []GatewayQuotaView{}
+		for _, q := range ledger.Quotas {
+			if most, ok := team.MemberQuotas[q]; ok {
+				v.Quotas = append(v.Quotas, GatewayQuotaView{Quota: q, Most: most})
+			}
+		}
 	}
 	return v
 }
@@ -135,11 +156,19 @@ func LimitsOf(limits map[ledger.Period]ledger.Micros) map[ledger.Period]ledger.M
 	return out
 }
 
+// QuotasOf are quotas as a view says them, empty when there is none.
+func QuotasOf(quotas map[ledger.Quota]int64) map[ledger.Quota]int64 {
+	out := map[ledger.Quota]int64{}
+	maps.Copy(out, quotas)
+	return out
+}
+
 // Audited is what an audit row says of a budget.
 func Audited(h ledger.Holder) map[string]any {
 	return map[string]any{
 		"rev": h.Rev, "state": StateOf(h), "limits": AuditedLimits(h.Limits), "models": append([]string{}, h.Models...),
 		"member_keys": h.MemberKeys, "member_limits": AuditedLimits(h.MemberLimits),
+		"quotas": QuotasOf(h.Quotas), "member_quotas": QuotasOf(h.MemberQuotas),
 	}
 }
 
@@ -225,6 +254,9 @@ func KeyAudited(k catalog.Key, now time.Time) map[string]any {
 // AboveOf is the state of a budget above another one.
 func AboveOf(a ledger.Account) string {
 	s := StateOf(a.Holder)
+	if most, ok := a.Quotas[ledger.CallsPerMinute]; s == StateOpen && ok && most == 0 {
+		return StateBlocked
+	}
 	if s == StateOpen && slices.ContainsFunc(a.Windows, func(w ledger.Standing) bool { return w.Limited && w.Available() == 0 }) {
 		return StateExhausted
 	}
@@ -297,8 +329,10 @@ type GatewayTeamView struct {
 	MemberKeys bool `json:"member_keys"`
 	// MemberLimits are the limits that a new member starts with.
 	MemberLimits map[ledger.Period]ledger.Micros `json:"member_limits"`
-	Budget       GatewayBudgetView               `json:"budget"`
-	Members      []GatewayMemberLine             `json:"members"`
+	// MemberQuotas are the quotas that a new member starts with.
+	MemberQuotas map[ledger.Quota]int64 `json:"member_quotas"`
+	Budget       GatewayBudgetView      `json:"budget"`
+	Members      []GatewayMemberLine    `json:"members"`
 	// Offered are the names of the models its organization may call.
 	Offered []string `json:"offered_models"`
 	// Callable are those that the list of no budget from the platform to the team
@@ -352,6 +386,9 @@ type GatewayLimitsRequest struct {
 	Limits map[ledger.Period]ledger.Micros `json:"limits"`
 	// Models replace them all; none allows every model.
 	Models []string `json:"models"`
+	// Quotas replace them all. Absent, which is what a client that does not know
+	// them sends, they are kept; empty removes them. Zero admits no call.
+	Quotas map[ledger.Quota]int64 `json:"quotas,omitzero" openapi:"optional"`
 }
 
 type GatewayPauseRequest struct {
@@ -378,6 +415,8 @@ type GatewayMemberLimitsRequest struct {
 	Rev int64 `json:"rev"`
 	// MemberLimits replace them all. A member who has a budget keeps theirs.
 	MemberLimits map[ledger.Period]ledger.Micros `json:"member_limits"`
+	// MemberQuotas replace them all, and are kept when absent.
+	MemberQuotas map[ledger.Quota]int64 `json:"member_quotas,omitzero" openapi:"optional"`
 }
 
 type GatewayRevRequest struct {
@@ -393,9 +432,11 @@ type GatewayCreateKeyRequest struct {
 	Member    string     `json:"member,omitempty"`
 	Bot       string     `json:"bot,omitempty"`
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
-	// Limits and Models are the key's own, under those of its team and its member.
+	// Limits, Models and Quotas are the key's own, under those of its team and its
+	// member.
 	Limits map[ledger.Period]ledger.Micros `json:"limits,omitempty"`
 	Models []string                        `json:"models,omitempty"`
+	Quotas map[ledger.Quota]int64          `json:"quotas,omitempty"`
 }
 
 type GatewayEditKeyRequest struct {

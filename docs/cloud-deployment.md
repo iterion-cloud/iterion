@@ -1467,6 +1467,9 @@ What to know when you run it:
   quiet time.
 - **More replicas carry more calls at once, not more new calls a second**: that
   limit is the database's.
+- **Set a quota on calls only once every replica knows it**, the gateway's and the
+  server's: an older gateway does not judge it, and an older server opens a new
+  member without it.
 - **To rotate the sealing key**, put both in `ITERION_LLM_GATEWAY_SECRETS_KEYS`
   (`default=<the old>,second=<the new>`: a key set alone is named `default`), name the new
   one in `ITERION_LLM_GATEWAY_SECRETS_KEY_ID`, restart the gateway and the server,

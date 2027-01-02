@@ -67,9 +67,13 @@ decisions 2, 4 and 11; the service and its ledger are in [llm-gateway.md](llm-ga
   only. Without it, an organization without a budget that is suspended, then
   active again, would have one without a limit.
 - **The default quota of a team is copied, never followed.** `OpenMember` gives a
-  member's holder the team's `MemberLimits` when it opens it, and the ledger judges the
-  member's own from then on: one write still decides each budget. An unopened member's
-  view says them, so that whoever decides first starts from them.
+  member's holder the team's `MemberLimits` and `MemberQuotas` when it opens it, and the
+  ledger judges the member's own from then on: one write still decides each budget. An
+  unopened member's view says them, and `Decide` starts from them for whoever decides
+  first: a client may not know all of them.
+- **A request without `quotas` keeps those there are.** An older CLI or an open tab
+  replaces the limits without knowing them; an empty object removes them. A field
+  added to what a request replaces needs the same.
 - **One time zone per database.** `KeepZone` runs before `ledger.New`, in every
   process.
 - **What must outlive an election is written with a majority, by who relies on

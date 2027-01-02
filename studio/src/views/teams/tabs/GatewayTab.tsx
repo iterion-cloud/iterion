@@ -19,7 +19,7 @@ import { byBudget, byName, type Order } from "@/components/Gateway/find";
 import { FindList } from "@/components/Gateway/FindList";
 import { KeyList } from "@/components/Gateway/KeyList";
 import { KeyPages } from "@/components/Gateway/KeyPages";
-import { limitsText } from "@/components/Gateway/limits";
+import { boundsText } from "@/components/Gateway/limits";
 import { ReadFailure } from "@/components/Gateway/ReadFailure";
 import { SecretDialog } from "@/components/Gateway/SecretDialog";
 import { Usage } from "@/components/Gateway/Usage";
@@ -133,7 +133,7 @@ function Budgets({ teamID, v }: { teamID: string; v: GatewayTeam }) {
             onChange={(e) => void list.run(() => setMemberKeys(teamID, v.budget.rev, e.target.checked))}
           />
         </div>
-        <DefaultQuota team={teamID} rev={v.budget.rev} limits={v.member_limits} />
+        <DefaultQuota team={teamID} rev={v.budget.rev} limits={v.member_limits} quotas={v.member_quotas} />
         {v.member_keys && (
           <p className="flex flex-wrap items-center gap-x-2 text-xs text-fg-muted">
             A member of the team gets a key by themselves from their account.
@@ -253,7 +253,7 @@ function MemberRow({
       <div className="min-w-0 basis-52 grow">
         {m.budget.state === "unopened" ? (
           <p className="text-xs text-fg-muted">
-            No key yet. {limitsText(m.budget.limits) ? `Starts with ${limitsText(m.budget.limits)}.` : "Starts without a limit of their own."}
+            No key yet. {boundsText(m.budget) ? `Starts with ${boundsText(m.budget)}.` : "Starts without a limit of their own."}
           </p>
         ) : (
           <BudgetLine budget={m.budget} />

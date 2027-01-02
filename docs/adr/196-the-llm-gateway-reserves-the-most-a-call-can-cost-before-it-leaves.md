@@ -3,6 +3,7 @@
 - **Status**: Accepted — the operator approved the design on 2026-12-29, and the same day added the separation of organizations, the `gateway_admin` role and autoscaling. Built: S1, the ledger ([`pkg/llmgateway/ledger`](../../pkg/llmgateway/ledger/ledger.go)), S2, the service ([`cmd/iterion-llm-gateway`](../../cmd/iterion-llm-gateway/main.go)), and S3, its administration ([`pkg/llmgateway/admin`](../../pkg/llmgateway/admin/admin.go)).
 - **Date**: 2026-12-29
 - **Deciders**: jo (the need, the constraints, the approval), Claude (the design), codex gpt-6-astra (the interface), codex gpt-6-sol (the adversarial reviews of the plan and of this record)
+- **Amended by**: [ADR-198](198-the-llm-gateway-searches-the-web-and-bounds-how-many-calls-are-made.md)
 - **Relates to**: [ADR-078](078-config-editor-role-sso-team-scoped-access.md) (a role outside the ladder) · [ADR-131](131-tenant-gateway-credential.md) (the tenant gateway key) · [ADR-139](139-language-stays-go-sidecars-for-the-rest.md) (iterion stays Go) · [ADR-155](155-reserved-capacity-is-a-durable-allocation.md) and [ADR-167](167-a-shared-gateway-bounds-its-alive-runs-through-the-run-admission-ledger.md) (reserved capacity, run admission) · [ADR-163](163-the-gateway-price-feed-syncs-into-the-database-and-rides-the-ipc.md) and [ADR-166](166-model-capabilities-ride-the-price-feed.md) (the price feed) · [ADR-175](175-the-org-is-the-envelope-of-budget-and-capacity.md) (the org's caps)
 - **Serves**: [#4820](https://github.com/iterion-cloud/iterion/issues/4820)
 
