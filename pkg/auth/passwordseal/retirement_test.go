@@ -322,7 +322,7 @@ func TestW302_RetirementKeepsLastRecoveryVerifier(t *testing.T) {
 }
 
 // Drive the actual password and factor writers, retirement inventory and
-// both sign-in paths across three independent service instances.
+// both sign-in paths across independent service instances.
 func TestW302_RetirementAfterOwnerReplacement(t *testing.T) {
 	retirementAfterReplacement(t, false)
 }
@@ -354,7 +354,7 @@ func retirementAfterReplacement(t *testing.T, declared bool) {
 	// Keep only the test authenticator's clock under manual control. Its
 	// first confirmation cannot be reused as the later sign-in proof.
 	now := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
-	pod := func(current string, material map[string][]byte) (*auth.Service, secrets.KeyedSealer) {
+	pod := func(current string, material map[string][]byte, bootstrapPassword string) (*auth.Service, secrets.KeyedSealer) {
 		ring, err := secrets.NewKeyRingSealer(material, current)
 		if err != nil {
 			t.Fatal("fixture ring")
@@ -375,7 +375,7 @@ func retirementAfterReplacement(t *testing.T, declared bool) {
 		cfg := auth.Config{Records: rec, Store: users, Sessions: sessions, Signer: signer, SignupMode: auth.SignupOpen, RefreshTTL: time.Hour, PasswordHash: cheapHash, PasswordSealer: ring}
 		if declared {
 			cfg.BootstrapAdminEmail = email
-			cfg.BootstrapAdminPassword = password
+			cfg.BootstrapAdminPassword = bootstrapPassword
 			cfg.Resets = resets
 		}
 		s, err := auth.NewService(cfg)
@@ -387,7 +387,7 @@ func retirementAfterReplacement(t *testing.T, declared bool) {
 		}
 		return s, ring
 	}
-	before, _ := pod("k1", map[string][]byte{"k1": first})
+	before, _ := pod("k1", map[string][]byte{"k1": first}, password)
 	var opened auth.LoginResult
 	if declared {
 		if _, err = before.ReconcileBootstrap(ctx); err != nil {
@@ -423,7 +423,7 @@ func retirementAfterReplacement(t *testing.T, declared bool) {
 	if err != nil {
 		t.Fatal("replacement session")
 	}
-	rotating, both := pod("k2", map[string][]byte{"k1": first, "k2": second})
+	rotating, both := pod("k2", map[string][]byte{"k1": first, "k2": second}, password)
 	serversHold(t, db, "fleet", both)
 	report, err := Reseal(ctx, db, both, ResealOptions{Apply: true})
 	if err != nil || report.After == nil || report.After.ByKey["k2"] != 1 || report.After.Seeds.ByKey["k2"] != 1 || report.After.BatchesByKey["k1"] != 1 {
@@ -440,13 +440,26 @@ func retirementAfterReplacement(t *testing.T, declared bool) {
 	if err != nil || !report.Measured || len(report.Unreadable) != 0 || report.ByKey["k1"] != 0 || report.Seeds.ByKey["k1"] != 0 || report.BatchesByKey["k1"] != 0 || report.BatchesByKey["k2"] != 1 {
 		t.Fatalf("key remained in use after replacement: %T", err)
 	}
-	after, _ := pod("k2", map[string][]byte{"k2": second})
+	after, _ := pod("k2", map[string][]byte{"k2": second}, password)
 	if declared {
 		if err := resets.Create(ctx, auth.PasswordReset{ID: "recovery", UserID: member.UserID, Email: email, TokenHash: auth.HashRefreshToken("fixture"), CreatedAt: claim, ExpiresAt: claim.Add(time.Hour)}); err != nil {
 			t.Fatal("creating reset fixture")
 		}
-		if _, err := after.ConfirmPasswordReset(ctx, "fixture", "replacement-fixture", "ua", "ip"); !errors.Is(err, auth.ErrSecondFactor) {
+		// A managed password cannot drift through recovery. Keep the email
+		// declared but withdraw the password for the mailbox replacement,
+		// then reconcile the original declaration against that drift.
+		reset := func(s *auth.Service) (auth.LoginResult, error) {
+			return s.ConfirmPasswordReset(ctx, "fixture", "replacement-fixture", "ua", "ip")
+		}
+		if result, err := reset(after); !errors.Is(err, auth.ErrPasswordManaged) || result.AccessToken != "" || result.RefreshToken != "" {
+			t.Fatalf("expected managed password refusal: %T", err)
+		}
+		unmanaged, _ := pod("k2", map[string][]byte{"k2": second}, "")
+		if result, err := reset(unmanaged); !errors.Is(err, auth.ErrSecondFactor) || result.AccessToken != "" || result.RefreshToken != "" {
 			t.Fatalf("expected challenge after mailbox replacement: %T", err)
+		}
+		if !retirementUser(t, db, member.UserID).Provenance.Password.Anchors.Contains(mfa.Mail) {
+			t.Fatal("mailbox replacement lost its anchor")
 		}
 		reconciled, err := after.ReconcileBootstrap(ctx)
 		if err != nil || !reconciled.Installed || reconciled.Rotated {
