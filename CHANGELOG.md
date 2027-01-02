@@ -3,6 +3,18 @@
 Generated from Conventional Commits at each release. Older majors are archived
 under [docs/changelog/](https://github.com/iterion-cloud/iterion/tree/main/docs/changelog).
 
+## [7.70.1](https://github.com/iterion-cloud/iterion/compare/v7.70.0...v7.70.1) (2027-01-02)
+
+### Bug Fixes
+
+* **auth:** refuse online changes to deployment-managed passwords ([#4918](https://github.com/iterion-cloud/iterion/issues/4918)) ([7e8bf42](https://github.com/iterion-cloud/iterion/commit/7e8bf4292c1da35203fe54481fb4f7f5f5bca57d))
+
+    <details><summary>why</summary>
+
+    Keep public recovery requests neutral and show rotation guidance in Studio. Preserve email-only bootstrap recovery. Verified the regression tests fail with the managed predicate disabled and with the pending rotation guards removed.
+
+    </details>
+
 ## [7.70.0](https://github.com/iterion-cloud/iterion/compare/v7.69.0...v7.70.0) (2027-01-01)
 
 ### Features
