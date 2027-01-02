@@ -395,6 +395,15 @@ export async function listBots(): Promise<BotEntryWithSchema[]> {
   return r.bots ?? [];
 }
 
+/** Request fresh suggestions for an explicit team. A shared, unkeyed
+ *  catalog may still belong to the previous team after a switch. */
+export async function listTeamBots(teamID: string, signal: AbortSignal): Promise<BotEntryWithSchema[]> {
+  const r = await apiRequest<ListResponse>(BASE, {
+    headers: { "X-Iterion-Team": teamID }, cache: "no-store", signal,
+  });
+  return r.bots ?? [];
+}
+
 /** listBotsWithDiagnostics is listBots plus the per-source discovery
  *  errors: the bot sources discovery skipped, each with the reason. The
  *  bots store keeps them so the gallery can warn instead of letting a

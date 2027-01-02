@@ -1,5 +1,5 @@
 import { Suspense, lazy, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Redirect, Route, Router, Switch, useLocation, useSearch } from "wouter";
+import { Redirect, Route, Router, Switch, useLocation, useRoute, useSearch } from "wouter";
 
 import AppShell from "@/components/shared/AppShell";
 import BootLoading from "@/components/shared/BootLoading";
@@ -51,6 +51,7 @@ const CloudReloginModal = lazy(() => import("@/components/shared/CloudReloginMod
 const SitemapPage = lazy(() => import("@/views/Sitemap"));
 const SettingsPage = lazy(() => import("@/views/account/SettingsPage"));
 const GatewayPage = lazy(() => import("@/views/gateway/GatewayPage"));
+const MemoryDocumentPage = lazy(() => import("@/views/teams/MemoryDocumentPage"));
 const TeamPage = lazy(() => import("@/views/teams/TeamPage"));
 const IntegrationsPage = lazy(() => import("@/views/integrations/IntegrationsPage"));
 const ConnectRepoWizardView = lazy(() => import("@/views/integrations/ConnectRepoWizard"));
@@ -581,6 +582,20 @@ function StudioShell({
   const curatorOnly = activeRole === "config_curator" && !managesTeam(orgs, !!user?.is_super_admin, activeTeamID ?? "");
   const [location] = useLocation();
   const search = useSearch();
+  // Limited shells have no team browser. Mount only the reader for a
+  // document link and let the API check the requested grant. This includes
+  // the current team (ADR-078) and standalone teams absent from orgs.
+  const [documentMatch] = useRoute("/teams/:id/memory/:space/*");
+  const standaloneMember = isRestricted && activeTeamID && activeRole;
+  if (documentMatch && (standaloneMember || curatorOnly || activeRole === "config_editor")) {
+    return (
+      <main className="h-screen">
+        <Suspense fallback={<BootLoading />}>
+          <Route path="/teams/:id/memory/:space/*" component={MemoryDocumentPage} />
+        </Suspense>
+      </main>
+    );
+  }
   if ((curatorOnly || isRestricted || activeRole === "config_editor") &&
       location === "/account" && new URLSearchParams(search).get("tab") === "security") {
     return <Suspense fallback={<BootLoading />}><SecurityPage /></Suspense>;
@@ -827,6 +842,7 @@ function AuthedApp() {
           <Route path="/account" component={SettingsPage} />
           <Route path="/gateway" component={GatewayPage} />
           <Route path="/orgs/:id" component={OrgPage} />
+          <Route path="/teams/:id/memory/:space/*" component={MemoryDocumentPage} />
           <Route path="/teams/:id" component={TeamPage} />
           <Route path="/integrations/connect" component={ConnectRepoWizardView} />
           <Route path="/integrations/bind" component={BindRedirectView} />

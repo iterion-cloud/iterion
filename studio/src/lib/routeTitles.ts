@@ -58,6 +58,7 @@ export const ROUTE_TITLES: readonly RouteTitle[] = [
   { pattern: "/account", title: "Account" },
   { pattern: "/gateway", title: "LLM gateway" },
   { pattern: "/orgs/:id", title: "Organization" },
+  { pattern: "/teams/:id/memory/:space/*", title: "Shared memory document" },
   { pattern: "/teams/:id", title: "Team" },
   { pattern: "/repos/:key", title: "Repository" },
   { pattern: "/sitemap", title: "Sitemap" },
@@ -75,6 +76,10 @@ export function routeTitleFor(location: string): RouteTitle | undefined {
 function matches(pattern: string, path: string): boolean {
   const want = pattern.split("/").filter(Boolean);
   const got = path.split("/").filter(Boolean);
-  if (want.length !== got.length) return false;
+  // A trailing wildcard matches the rest of a document path, including subfolders.
+  if (want[want.length - 1] === "*") {
+    if (got.length < want.length) return false;
+    want.pop();
+  } else if (want.length !== got.length) return false;
   return want.every((seg, i) => seg.startsWith(":") || seg === got[i]);
 }

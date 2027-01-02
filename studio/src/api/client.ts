@@ -723,7 +723,7 @@ export async function apiRequest<T>(
 type RenewalStage = "fresh" | "replayed" | "refreshed";
 
 // Answer is how the body of a success is read.
-type Answer = "json" | "text";
+type Answer = "json" | "text" | "blob";
 
 // requestHeaders composes a request's headers: the JSON content type (not
 // for a body the browser types itself), the tab's explicit team, then the
@@ -818,6 +818,7 @@ async function sendRequest<T>(fullPath: string, send: PreparedRequest, stage: Re
   // try to parse it — return undefined and let the typed caller cast.
   if (res.status === 204) return undefined as unknown as T;
   if (as === "text") return (await res.text()) as unknown as T;
+  if (as === "blob") return (await res.blob()) as unknown as T;
   // A 2xx with a non-JSON body — e.g. the SPA index.html served for an
   // unrouted /api path — would make res.json() throw a cryptic
   // "JSON.parse: unexpected character at line 1 column 1". Surface a clear,
