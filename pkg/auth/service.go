@@ -1043,6 +1043,9 @@ func (s *Service) ChangePasswordPending(ctx context.Context, email, currentPassw
 	if err := s.provePassword(ctx, u, currentPassword); err != nil {
 		return LoginResult{}, err
 	}
+	if s.PasswordManaged(u.Email) {
+		return LoginResult{}, ErrPasswordManaged
+	}
 	hash, err := s.passwords.Hash(ctx, u.ID, newPassword)
 	if err != nil {
 		return LoginResult{}, err

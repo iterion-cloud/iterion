@@ -17,9 +17,10 @@ vi.mock("@/api/auth", async () => {
   };
 });
 
+const profile = vi.hoisted(() => ({ password_managed: false }));
 vi.mock("@/auth/AuthContext", () => ({
   useAuth: () => ({
-    user: { id: "u", email: "r@example.test", status: "active", is_super_admin: false },
+    user: { ...profile, id: "u", email: "r@example.test", status: "active", is_super_admin: false },
     completeSignIn: vi.fn(async () => undefined),
     credentialSignedOut: vi.fn(),
     signOut: vi.fn(async () => undefined),
@@ -44,6 +45,7 @@ function serverInfo(over: Partial<ServerInfo>) {
 }
 
 beforeEach(() => {
+  profile.password_managed = false;
   vi.clearAllMocks();
   serverInfo({});
 });
@@ -70,6 +72,13 @@ function submitEmailChange(newEmail: string, password: string): void {
   });
   fireEvent.click(screen.getByRole("button", { name: "Send confirmation link" }));
 }
+
+it("replaces password changes with deployment instructions only for managed accounts", () => {
+  profile.password_managed = true;
+  openProfileTab();
+  expect(screen.getByText(/rotate the password in the deployment configuration/)).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: "Change password" })).toBeNull();
+});
 
 describe("the account's email change", () => {
   it("sends the typed address and password, then shows the pending link", async () => {

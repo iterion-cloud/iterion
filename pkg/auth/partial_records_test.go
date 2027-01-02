@@ -582,6 +582,7 @@ func partialBootstrap(t *testing.T) {
 		linkFixture(t, s, owner, oidc.ExternalUser{Provider: "oidc", Subject: "w264", Email: u.Email})
 		armBoot(t, s)
 		for _, pw := range []string{replacementPassword, "second-mail-reset"} {
+			s.bootstrapAdminPassword = ""
 			askReset(t, s, u)
 			session, err := s.ConfirmPasswordReset(t.Context(), "synthetic", pw, "ua", "ip")
 			restricted := checkSessionMatrix(t, s, session, err, "restricted")
@@ -591,6 +592,7 @@ func partialBootstrap(t *testing.T) {
 			if _, err = s.BeginTOTP(t.Context(), restricted, mfa.TransportClassical); err == nil {
 				t.Fatal("untrusted mailbox enrolled")
 			}
+			s.bootstrapAdminPassword = initialPassword
 			boot(t, s)
 			u = bootUser(t, s)
 			if !u.Provenance.Marked || !u.Provenance.Password.Designated {

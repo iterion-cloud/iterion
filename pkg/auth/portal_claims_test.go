@@ -169,7 +169,7 @@ func claimWitnesses(t *testing.T) {
 		})
 	}
 	t.Run("W2205/Admin", func(t *testing.T) {
-		s, u := passwordFixture(t, false)
+		s, u := unmanagedPasswordFixture(t, false)
 		askReset(t, s, u)
 		_, err := s.ConfirmPasswordReset(t.Context(), "synthetic", replacementPassword, "ua", "ip")
 		checkRecord(t, err)
@@ -178,6 +178,7 @@ func claimWitnesses(t *testing.T) {
 		mark := "legacy-grant"
 		_, err = s.store.PatchUser(t.Context(), u.ID, identity.UserPatch{GrantRevocationPending: &mark})
 		checkRecord(t, err)
+		s.bootstrapAdminPassword = initialPassword
 		boot(t, s)
 		expectEnded(t, s, thief)
 		if _, err = s.CheckDerivation(t.Context(), thief, MintPAT); err == nil {
@@ -221,7 +222,7 @@ func claimWitnesses(t *testing.T) {
 		}
 	})
 	t.Run("W285/Admin/Slice1", func(t *testing.T) {
-		s, u := passwordFixture(t, true)
+		s, u := unmanagedPasswordFixture(t, true)
 		old := signInForAct(t, s, u, initialPassword)
 		_, err := s.ChangePassword(WithIdentity(t.Context(), old), u.ID, initialPassword, replacementPassword, "ua", "ip")
 		checkRecord(t, err)

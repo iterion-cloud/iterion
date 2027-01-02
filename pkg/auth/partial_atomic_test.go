@@ -305,7 +305,7 @@ func TestPartialW195NoEnforcementAtRecordsClaim(t *testing.T) {
 // credential-preserving rewrite. A flagged IdP and tenant enforcement
 // are deferred to slice 6.
 func TestPartialW231CredentialWriter(t *testing.T) {
-	s, u := passwordFixture(t, false)
+	s, u := unmanagedPasswordFixture(t, false)
 	ctx := t.Context()
 	installBootPassword(t, s, initialPassword, true)
 	actor := signInForAct(t, s, u, initialPassword)
@@ -418,6 +418,7 @@ func TestPartialW282BootstrapVerifier(t *testing.T) {
 			if state == "lost" {
 				s.passwords = newArmedHasher(t, PasswordHasherOptions{Sealer: sealerOver(t, testKeyRing(t, "k2"), "k2")})
 			}
+			s.bootstrapAdminPassword = ""
 			askReset(t, s, u)
 			session, err := s.ConfirmPasswordReset(t.Context(), "synthetic", replacementPassword, "ua", "ip")
 			var pending *ChallengeError
@@ -427,6 +428,7 @@ func TestPartialW282BootstrapVerifier(t *testing.T) {
 			if !bootUser(t, s).Provenance.Password.Anchors.Contains(mfa.Mail) {
 				t.Fatal("mailbox replacement lost its anchor")
 			}
+			s.bootstrapAdminPassword = initialPassword
 			result := boot(t, s)
 			if !result.Installed || !result.Rotated {
 				t.Fatal("bad declaration decision")

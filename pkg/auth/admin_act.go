@@ -255,6 +255,9 @@ func (s *Service) reset(ctx context.Context, actor Identity, target identity.Use
 		plan.inputs = []string{target.Email}
 	}
 	plan.prepare = func(pre context.Context, u identity.User) (func(context.Context, identity.User) error, error) {
+		if !s.offline && s.PasswordManaged(u.Email) {
+			return nil, ErrPasswordManaged
+		}
 		temporary := rand.Text()
 		hash, err := s.passwords.Hash(pre, u.ID, temporary)
 		if err != nil {

@@ -122,3 +122,30 @@ func assertAdminPasswordReset(t *testing.T, p *placementE2E, before identity.Use
 		t.Errorf("temporary password login = %v, want forced rotation", err)
 	}
 }
+
+func TestDeploymentManagedPasswordRoutes(t *testing.T) {
+	const email = "managed@example.org"
+	f := newDerivationFixtureWithAuth(t, func(c *auth.Config) { c.BootstrapAdminEmail = email; c.BootstrapAdminPassword = fixturePassword }, func(*Config) {})
+	u, _, err := f.svc.CreateUserAndPersonalTeam(t.Context(), email, "managed", fixturePassword, true, identity.UserStatusActive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	login, err := f.svc.Login(t.Context(), email, fixturePassword, "ua", "ip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, _, body := f.call(t, "GET", "/api/auth/me", login.AccessToken, "")
+	if code != 200 || !strings.Contains(body, `"password_managed":true`) {
+		t.Fatalf("missing management flag: %d", code)
+	}
+	for _, tc := range []struct{ method, path, body string }{
+		{"POST", "/api/me/password", `{"current_password":"` + fixturePassword + `","new_password":"another-password-7"}`},
+		{"POST", "/api/admin/users/" + u.ID + "/reset-password", ""},
+		{"PATCH", "/api/admin/users/" + u.ID, `{"status":"pending_password_change"}`},
+	} {
+		code, _, body := f.call(t, tc.method, tc.path, login.AccessToken, tc.body)
+		if code != 409 || !strings.Contains(body, `"error_code":"password_managed"`) {
+			t.Errorf("%s: expected password_managed, got status %d", tc.path, code)
+		}
+	}
+}

@@ -35,9 +35,11 @@ forced back to active, password reset only on drift so idempotent restarts
 are no-ops. A brute-force lockout is cleared only when a boot installs the
 password: one that finds the declared password already in place leaves a
 lock standing; a new declared password and a restart clear it. The
-secret is authoritative — rotate by updating it and restarting, and note
-that a password changed through the UI **reverts on the next restart**
-by design. A reconcile that installs the declared password (a rotation, a
+secret is authoritative — rotate by updating it and restarting, not through Studio. Studio shows rotation instructions instead of password
+controls. Online changes, forced rotations and administrator resets return
+`409 password_managed` after authorization. Forgot password gives the same
+public response but sends no reset link; even a valid outstanding link
+cannot change this password. An email-only bootstrap is not affected. A reconcile that installs the declared password (a rotation, a
 drift), grants the super-admin flag or re-activates the account ends,
 before its write and after it, every session, personal access token and
 SSO link of the account: a rotation meant to shut someone out does. What

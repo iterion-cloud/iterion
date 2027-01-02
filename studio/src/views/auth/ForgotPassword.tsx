@@ -43,8 +43,7 @@ export default function ForgotPassword() {
           <h1 className="text-headline font-semibold">Forgot your password?</h1>
           <p className="text-sm text-fg-muted">
             Self-service reset is unavailable — this deployment doesn&apos;t
-            send email. Ask a workspace administrator to reset your access
-            (they can issue you a fresh invitation or a temporary password).
+            send email. Contact the operator for help recovering access.
           </p>
           <Button variant="ghost" size="sm" onClick={() => navigate("/login")}>
             Back to sign-in
@@ -60,8 +59,8 @@ export default function ForgotPassword() {
         <div className="w-full max-w-md bg-surface-1 border border-border-subtle rounded-[var(--radius-lg)] p-8 shadow-[var(--shadow-lg)] space-y-4">
           <h1 className="text-headline font-semibold">Check your email</h1>
           <p className="text-sm text-fg-muted">
-            If we have an account for that email address, we sent a password-reset link.
-            The link expires shortly — open it in the same browser to finish resetting.
+            If this address is eligible for a reset, you’ll receive a link that expires in one hour.
+            If the deployment manages your password, contact the operator instead.
           </p>
           <Button
             variant="ghost"
@@ -80,7 +79,7 @@ export default function ForgotPassword() {
       <div className="w-full max-w-md bg-surface-1 border border-border-subtle rounded-[var(--radius-lg)] p-8 shadow-[var(--shadow-lg)]">
         <h1 className="text-headline font-semibold mb-2">Forgot your password?</h1>
         <p className="text-sm text-fg-muted mb-6">
-          Enter your email and we'll send a one-time link to reset it.
+          Enter your email to request a one-time reset link. If the deployment manages your password, contact the operator instead.
         </p>
         <form onSubmit={submit} className="space-y-3">
           <div>

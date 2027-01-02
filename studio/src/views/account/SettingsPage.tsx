@@ -174,7 +174,12 @@ export default function SettingsPage() {
                 />
               )}
               {showAuthTabs && !accountRestricted && <ConnectedSSOSection userEmail={user?.email} />}
-              {showAuthTabs && !accountRestricted && <ChangePasswordSection />}
+              {showAuthTabs && !accountRestricted && (user?.password_managed ? (
+                <section className="space-y-2 text-sm bg-surface-1 border border-border-subtle rounded p-4">
+                  <h3 className="font-medium">Password managed by the deployment</h3>
+                  <p>Ask the operator to rotate the password in the deployment configuration and restart the servers. Email resets are unavailable for this account.</p>
+                </section>
+              ) : <ChangePasswordSection />)}
               {showAuthTabs && <SignOutEverywhereSection restricted={accountRestricted} />}
             </div>
           )}

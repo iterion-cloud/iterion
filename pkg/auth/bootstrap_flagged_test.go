@@ -56,10 +56,12 @@ func flaggedDeclaredAdmin(t *testing.T, fixture func(*testing.T) *warningFixture
 		if open.Restricted || f.level().Due.IsZero() != stands {
 			t.Fatalf("premise: the sign-in through the link: restricted %v, deadline %+v", open.Restricted, f.level())
 		}
+		f.a.bootstrapAdminPassword = ""
 		askReset(t, f.a, f.owner)
 		if _, err = f.a.ConfirmPasswordReset(ctx, "synthetic", replacementPassword, "ua", "ip"); stands != errors.Is(err, ErrSecondFactor) {
 			t.Fatalf("the mailbox's reset: %v", err)
 		}
+		f.a.bootstrapAdminPassword = declared
 		if raised {
 			betweenAdmissionAndWrite(t, f.b, func() {
 				put(mfa.TrustCauseFlagOn, f.now, func(r *mfa.ProviderTrust) { r.Enabled = true })

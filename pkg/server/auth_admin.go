@@ -100,6 +100,10 @@ func (s *Server) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 		switch next {
 		case identity.UserStatusActive, identity.UserStatusDisabled, identity.UserStatusPendingPasswordChange:
 			disabling = next == identity.UserStatusDisabled
+			if next == identity.UserStatusPendingPasswordChange && s.authSvc.PasswordManaged(u.Email) {
+				s.authError(w, r, auth.ErrPasswordManaged)
+				return
+			}
 			patch.Status = &next
 		default:
 			httpError(w, http.StatusBadRequest, "invalid status")
@@ -247,6 +251,10 @@ func (s *Server) handleAdminResetUserPassword(w http.ResponseWriter, r *http.Req
 	}
 	if u.Status == identity.UserStatusDisabled {
 		httpError(w, http.StatusUnprocessableEntity, "user %s is disabled — re-enable the account before resetting its password", u.Email)
+		return
+	}
+	if s.authSvc.PasswordManaged(u.Email) {
+		s.authError(w, r, auth.ErrPasswordManaged)
 		return
 	}
 	raw := make([]byte, 18)

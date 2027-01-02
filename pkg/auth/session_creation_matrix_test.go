@@ -343,7 +343,7 @@ func TestSessionMatrixReplacement(t *testing.T) {
 			a, b, _, u := memoryActPods(t)
 			password := challengeFixturePassword
 			if want == "restricted" {
-				a, u = passwordFixture(t, true)
+				a, u = unmanagedPasswordFixture(t, true)
 				b = a
 				password = initialPassword
 			}

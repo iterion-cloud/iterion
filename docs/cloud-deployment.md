@@ -363,9 +363,9 @@ Adding `ITERION_BOOTSTRAP_ADMIN_PASSWORD` to the same Secret switches
 that account to a **declarative** one: it is created active with the
 declared password and reconciled to it on every boot (super-admin flag,
 active status, password only when it has drifted), and nothing is
-logged. Rotation is a Secret update plus a restart — and a password
-changed through the UI reverts at the next restart, which is the
-trade-off for making the Secret authoritative. Keep both variables set
+logged. Rotation is a Secret update plus a restart. The server refuses
+online password changes and resets for this account because a restart
+would undo them. Keep both variables set
 on this path. See
 [cloud-admin-guide.md](cloud-admin-guide.md#11-bootstrap-the-super-admin).
 

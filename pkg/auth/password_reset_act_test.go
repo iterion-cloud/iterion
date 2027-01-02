@@ -25,6 +25,15 @@ func passwordFixture(t *testing.T, armed bool) (*Service, identity.User) {
 	return s, u
 }
 
+// unmanagedPasswordFixture provisions the credential, then withdraws the
+// declaration so online changes are legitimate until the next declaration.
+func unmanagedPasswordFixture(t *testing.T, armed bool) (*Service, identity.User) {
+	t.Helper()
+	s, u := passwordFixture(t, armed)
+	s.bootstrapAdminPassword = ""
+	return s, u
+}
+
 func signInForAct(t *testing.T, s *Service, u identity.User, pw string) Identity {
 	t.Helper()
 	res, err := s.Login(t.Context(), u.Email, pw, "agent", "")
@@ -91,7 +100,7 @@ func (r *movePasswordBeforeCommit) Run(ctx context.Context, fn func(context.Cont
 
 func passwordWitnesses(t *testing.T) {
 	t.Run("W1506/Atomic", func(t *testing.T) {
-		s, u := passwordFixture(t, false)
+		s, u := unmanagedPasswordFixture(t, false)
 		actor := signInForAct(t, s, u, initialPassword)
 		u = bootUser(t, s)
 		rehashed, err := s.passwords.Hash(t.Context(), u.ID, initialPassword)
@@ -112,7 +121,7 @@ func passwordWitnesses(t *testing.T) {
 	})
 	for _, name := range []string{"W1000", "W1305", "W1306"} {
 		t.Run(name+"/Admin", func(t *testing.T) {
-			s, u := passwordFixture(t, false)
+			s, u := unmanagedPasswordFixture(t, false)
 			s.bootstrapAdminPassword = replacementPassword
 			boot(t, s)
 			s.bootstrapAdminPassword = ""
@@ -143,7 +152,7 @@ func passwordWitnesses(t *testing.T) {
 		})
 	}
 	t.Run("W1902/Atomic", func(t *testing.T) {
-		s, u := passwordFixture(t, false)
+		s, u := unmanagedPasswordFixture(t, false)
 		id := signInForAct(t, s, u, initialPassword)
 		askReset(t, s, u)
 		result, err := s.ConfirmPasswordReset(t.Context(), "synthetic", replacementPassword, "agent", "")
@@ -154,7 +163,7 @@ func passwordWitnesses(t *testing.T) {
 		}
 	})
 	t.Run("W1903/Atomic", func(t *testing.T) {
-		s, u := passwordFixture(t, true)
+		s, u := unmanagedPasswordFixture(t, true)
 		askReset(t, s, u)
 		before := s.records.acts.runner
 		s.records.acts.runner = failActAfterWrite{before}
@@ -178,7 +187,7 @@ func passwordWitnesses(t *testing.T) {
 		}
 	})
 	t.Run("W1906/Atomic", func(t *testing.T) {
-		s, u := passwordFixture(t, false)
+		s, u := unmanagedPasswordFixture(t, false)
 		actor := signInForAct(t, s, u, initialPassword)
 		thief := signInForAct(t, s, u, initialPassword)
 		res, err := s.ChangePassword(WithIdentity(t.Context(), actor), u.ID, initialPassword, replacementPassword, "agent", "")
@@ -192,7 +201,7 @@ func passwordWitnesses(t *testing.T) {
 		}
 	})
 	t.Run("W1908/Atomic", func(t *testing.T) {
-		s, u := passwordFixture(t, false)
+		s, u := unmanagedPasswordFixture(t, false)
 		id := signInForAct(t, s, u, initialPassword)
 		s.bootstrapAdminPassword = replacementPassword
 		if !boot(t, s).Rotated || bootUser(t, s).TokenRevocationFloor <= u.TokenRevocationFloor {
@@ -201,7 +210,7 @@ func passwordWitnesses(t *testing.T) {
 		expectEnded(t, s, id)
 	})
 	t.Run("W1909/Atomic", func(t *testing.T) {
-		s, u := passwordFixture(t, false)
+		s, u := unmanagedPasswordFixture(t, false)
 		id := signInForAct(t, s, u, initialPassword)
 		pendingBoot(t, s, u)
 		_, err := s.ChangePasswordPending(t.Context(), u.Email, initialPassword, replacementPassword, "agent", "")
@@ -209,7 +218,7 @@ func passwordWitnesses(t *testing.T) {
 		expectEnded(t, s, id)
 	})
 	t.Run("W1700/Gate", func(t *testing.T) {
-		s, u := passwordFixture(t, false)
+		s, u := unmanagedPasswordFixture(t, false)
 		id := signInForAct(t, s, u, initialPassword)
 		old, _, err := s.sessions.LiveLineageSession(t.Context(), u.ID, id.SessionLineage)
 		checkRecord(t, err)
@@ -227,7 +236,7 @@ func passwordWitnesses(t *testing.T) {
 		}
 	})
 	t.Run("W2005/Atomic", func(t *testing.T) {
-		s, u := passwordFixture(t, false)
+		s, u := unmanagedPasswordFixture(t, false)
 		id := signInForAct(t, s, u, initialPassword)
 		link := identity.OIDCLink{UserID: u.ID, Provider: "github", ProviderUserID: "subject", SessionLineage: id.SessionLineage, CreatedAt: s.now()}
 		checkRecord(t, s.store.UpsertOIDCLink(t.Context(), link))
@@ -242,7 +251,7 @@ func passwordWitnesses(t *testing.T) {
 		}
 	})
 	t.Run("W2803/Durable", func(t *testing.T) {
-		s, u := passwordFixture(t, true)
+		s, u := unmanagedPasswordFixture(t, true)
 		pendingBoot(t, s, u)
 		ctx, err := WithActID(t.Context(), "")
 		checkRecord(t, err)
@@ -272,7 +281,7 @@ func passwordWitnesses(t *testing.T) {
 		}
 	})
 	t.Run("W1900/Admin", func(t *testing.T) {
-		s, u := passwordFixture(t, false)
+		s, u := unmanagedPasswordFixture(t, false)
 		s.bootstrapAdminPassword = replacementPassword
 		boot(t, s)
 		installBootPassword(t, s, initialPassword, false)
@@ -286,7 +295,7 @@ func passwordWitnesses(t *testing.T) {
 		}
 	})
 	t.Run("W1200/Admin", func(t *testing.T) {
-		s, u := passwordFixture(t, true)
+		s, u := unmanagedPasswordFixture(t, true)
 		pendingBoot(t, s, u)
 		result, err := s.ChangePasswordPending(t.Context(), u.Email, initialPassword, replacementPassword, "agent", "")
 		checkRecord(t, err)
@@ -296,7 +305,7 @@ func passwordWitnesses(t *testing.T) {
 		enrollBoot(t, s)
 	})
 	t.Run("W277/Admin", func(t *testing.T) {
-		s, u := passwordFixture(t, true)
+		s, u := unmanagedPasswordFixture(t, true)
 		enrollBoot(t, s)
 		askReset(t, s, u)
 		result, err := s.ConfirmPasswordReset(t.Context(), "synthetic", replacementPassword, "agent", "")
@@ -307,6 +316,7 @@ func passwordWitnesses(t *testing.T) {
 		if !bootUser(t, s).Provenance.Password.Anchors.Contains(mfa.Mail) {
 			t.Fatal("challenge rolled reset back")
 		}
+		s.bootstrapAdminPassword = initialPassword
 		if boot(t, s).Rotated {
 			t.Fatal("mail drift rotated factors")
 		}

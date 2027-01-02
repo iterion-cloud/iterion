@@ -51,7 +51,7 @@ func removalWitnesses(t *testing.T) {
 	})
 	t.Run("W281/Grants", func(t *testing.T) {
 		for _, kind := range []string{"logout", "password", "reuse"} {
-			s, u := passwordFixture(t, false)
+			s, u := unmanagedPasswordFixture(t, false)
 			ctx := t.Context()
 			old := signInForAct(t, s, u, initialPassword)
 			session, ok, err := s.sessions.LiveLineageSession(ctx, u.ID, old.SessionLineage)

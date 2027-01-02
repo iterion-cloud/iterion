@@ -75,6 +75,9 @@ func (s *Service) runPasswordAct(ctx context.Context, p passwordAct) (LoginResul
 			if err != nil {
 				return nil, err
 			}
+			if s.PasswordManaged(u.Email) {
+				return nil, ErrPasswordManaged
+			}
 			// A user's newly chosen password can itself be a replaced
 			// declaration. Check it with the same budget before the write.
 			nextReplaced := false

@@ -41,6 +41,14 @@ type PasswordReset struct {
 	ConsumedAt *time.Time `bson:"consumed_at,omitempty"`
 }
 
+// ErrPasswordManaged prevents a change the next boot would undo.
+var ErrPasswordManaged = errors.New("auth: password managed by the deployment; ask the operator to rotate it in the deployment configuration and restart the servers")
+
+// PasswordManaged reports whether boot reconciles this account's password.
+func (s *Service) PasswordManaged(email string) bool {
+	return s != nil && s.bootstrapAdminPassword != "" && s.declaredBootstrapEmail(email)
+}
+
 // ErrResetNotFound is the store's generic miss (callers collapse it
 // into ErrInvalidCredentials — a reset token is a credential).
 var ErrResetNotFound = errors.New("auth: reset token not found")
@@ -233,6 +241,9 @@ func (s *Service) RequestPasswordReset(ctx context.Context, email string) error 
 		}
 		return nil
 	}
+	if s.PasswordManaged(u.Email) {
+		return nil
+	}
 	if u.Status.SignInRefused() {
 		s.logf("auth: reset requested for %s account %s", u.Status, u.ID)
 		return nil
@@ -344,6 +355,9 @@ func (s *Service) ConfirmPasswordReset(ctx context.Context, token, newPassword, 
 	if err != nil {
 		return LoginResult{}, fmt.Errorf("auth: read the account of reset %s: %w", rec.ID, err)
 	}
+	if s.PasswordManaged(u.Email) {
+		return LoginResult{}, ErrPasswordManaged
+	}
 	hash, err := s.passwords.Hash(ctx, u.ID, newPassword)
 	if err != nil {
 		return LoginResult{}, err
@@ -445,6 +459,9 @@ func (s *Service) ChangePassword(ctx context.Context, userID, currentPassword, n
 	if err := s.provePassword(ctx, u, currentPassword); err != nil {
 		return LoginResult{}, err
 	}
+	if s.PasswordManaged(u.Email) {
+		return LoginResult{}, ErrPasswordManaged
+	}
 	hash, err := s.passwords.Hash(ctx, u.ID, newPassword)
 	if err != nil {
 		return LoginResult{}, err
@@ -519,6 +536,15 @@ func (s *Service) ChangePassword(ctx context.Context, userID, currentPassword, n
 // temporary password is set, and the pending status already refuses every
 // session's refresh and derivation.
 func (s *Service) ResetPasswordByAdmin(ctx context.Context, userID, hash string) (identity.User, error) {
+	if s.bootstrapAdminPassword != "" {
+		target, err := s.store.GetUser(ctx, userID)
+		if err != nil {
+			return identity.User{}, err
+		}
+		if s.PasswordManaged(target.Email) {
+			return identity.User{}, ErrPasswordManaged
+		}
+	}
 	ctx, release, err := s.claimCredentialChange(ctx, userID)
 	if err != nil {
 		return identity.User{}, err

@@ -24,6 +24,7 @@ export type Role = "owner" | "admin" | "member" | "viewer" | "config_editor" | "
 export type UserStatus = "active" | "disabled" | "pending_password_change" | "erased";
 
 export interface UserView {
+  password_managed?: boolean;
   recovery_pending?: boolean;
   id: string;
   email: string;

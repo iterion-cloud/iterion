@@ -1,6 +1,6 @@
 import { errorMessage } from "@/lib/errorHints";
 import { useEffect, useRef, useState } from "react";
-import { currentFormGeneration } from "@/api/client";
+import { ApiError, currentFormGeneration } from "@/api/client";
 import { Dialog } from "@/components/ui/Dialog";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeftIcon, ChevronRightIcon } from "@radix-ui/react-icons";
@@ -10,6 +10,7 @@ import { useAuth } from "@/auth/AuthContext";
 import { type UserStatus, type UserView } from "@/api/auth";
 import {
   FeatureUnavailableError,
+  type AdminUsersResponse,
   listAdminUsers,
   resetAdminUserPassword,
   updateAdminUser,
@@ -195,7 +196,24 @@ function UsersConsole() {
         queryClient.invalidateQueries({ queryKey: ["admin-user", target.id] }),
       ]);
     } catch (e) {
-      if (current()) setMutErr(confirm.action === "reset_password"
+      if (!current()) return;
+      if (e instanceof ApiError && e.status === 409 && e.errorCode === "password_managed") {
+        // A failed refetch must not offer actions the server just refused.
+        queryClient.setQueriesData<AdminUsersResponse>({ queryKey: ["admin-users"] }, (page) => {
+          if (!page?.users.some((u) => u.id === target.id)) return undefined;
+          return {
+            ...page,
+            users: page.users.map((u) => u.id === target.id ? { ...u, password_managed: true } : u),
+          };
+        });
+        setMutErr(null);
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ["admin-users"] }),
+          queryClient.invalidateQueries({ queryKey: ["admin-user", target.id] }),
+        ]);
+        return;
+      }
+      setMutErr(confirm.action === "reset_password"
         ? "Could not confirm the reset. Check the account before trying again."
         : errorMessage(e));
     } finally {
@@ -336,22 +354,28 @@ function UsersConsole() {
                     )}
                     {u.status !== "erased" && (
                       <>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={mutBusy}
-                      onClick={() => setConfirm({ user: u, action: "force_change" })}
-                    >
-                      Force password change
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={mutBusy}
-                      onClick={() => setConfirm({ user: u, action: "reset_password" })}
-                    >
-                      Reset password
-                    </Button>
+                    {u.password_managed ? (
+                      <span role="status" className="text-sm text-fg-muted">Password managed by the deployment. Rotate the password in the deployment configuration and restart the servers.</span>
+                    ) : (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={mutBusy}
+                          onClick={() => setConfirm({ user: u, action: "force_change" })}
+                        >
+                          Force password change
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={mutBusy}
+                          onClick={() => setConfirm({ user: u, action: "reset_password" })}
+                        >
+                          Reset password
+                        </Button>
+                      </>
+                    )}
                     {u.is_super_admin ? (
                       <Button
                         size="sm"

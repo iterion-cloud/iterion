@@ -202,3 +202,92 @@ func TestChangePassword(t *testing.T) {
 		}
 	})
 }
+
+func TestDeploymentManagedPassword(t *testing.T) {
+	ctx := t.Context()
+	s, mailer, store := newResetTestService(t)
+	u, err := store.GetUser(ctx, "u1")
+	checkRecord(t, err)
+	s.bootstrapAdminEmail = u.Email
+	checkRecord(t, s.RequestPasswordReset(ctx, u.Email))
+	msg, ok := mailer.last()
+	if !ok {
+		t.Fatal("email-only bootstrap lost password recovery")
+	}
+	link := extractResetToken(t, msg)
+	s.bootstrapAdminPassword = initialPassword
+	if s.PasswordManaged("other@example.org") {
+		t.Fatal("unrelated account managed")
+	}
+	s.mailer = &captureMailer{}
+	checkRecord(t, s.RequestPasswordReset(ctx, "USER@example.org"))
+	if _, ok := s.mailer.(*captureMailer).last(); ok {
+		t.Error("managed account received reset mail")
+	}
+	if _, err = s.ConfirmPasswordReset(ctx, link, replacementPassword, "", ""); !errors.Is(err, ErrPasswordManaged) {
+		t.Errorf("outstanding link: %v", err)
+	}
+	if _, err = s.ChangePassword(ctx, u.ID, "old-password-123", replacementPassword, "", ""); !errors.Is(err, ErrPasswordManaged) {
+		t.Errorf("self-service change: %v", err)
+	}
+	if _, err = s.ResetPasswordByAdmin(ctx, u.ID, "unused"); !errors.Is(err, ErrPasswordManaged) {
+		t.Errorf("administrator reset: %v", err)
+	}
+	got, err := store.GetUser(ctx, u.ID)
+	checkRecord(t, err)
+	if got.PasswordHash != u.PasswordHash || got.Status != u.Status {
+		t.Fatal("managed credential changed")
+	}
+}
+
+func TestDeploymentManagedPasswordRecords(t *testing.T) {
+	s, u := passwordFixture(t, false)
+	s.bootstrapAdminPassword = initialPassword
+	id := signInForAct(t, s, u, initialPassword)
+	askReset(t, s, u)
+	if _, err := s.ConfirmPasswordReset(t.Context(), "synthetic", replacementPassword, "", ""); !errors.Is(err, ErrPasswordManaged) {
+		t.Errorf("link: %v", err)
+	}
+	if _, err := s.ChangePassword(WithIdentity(t.Context(), id), u.ID, initialPassword, replacementPassword, "", ""); !errors.Is(err, ErrPasswordManaged) {
+		t.Errorf("change: %v", err)
+	}
+	if _, err := s.ResetAccount(t.Context(), id, u); !errors.Is(err, ErrPasswordManaged) {
+		t.Errorf("admin: %v", err)
+	}
+	if bootUser(t, s).PasswordHash != u.PasswordHash {
+		t.Fatal("managed password changed")
+	}
+	_, err := s.standing(t.Context(), id)
+	checkRecord(t, err)
+}
+
+func TestDeploymentManagedPasswordPending(t *testing.T) {
+	for _, mode := range []string{"legacy", "records", "armed"} {
+		t.Run(mode, func(t *testing.T) {
+			var s *Service
+			var u identity.User
+			password := initialPassword
+			if mode == "legacy" {
+				service, _, store := newResetTestService(t)
+				s = service
+				var err error
+				u, err = store.GetUser(t.Context(), "u1")
+				checkRecord(t, err)
+				password = "old-password-123"
+				s.bootstrapAdminEmail, s.bootstrapAdminPassword = u.Email, password
+			} else {
+				s, u = passwordFixture(t, mode == "armed")
+			}
+			pendingBoot(t, s, u)
+			_, err := s.ChangePasswordPending(t.Context(), u.Email, password, replacementPassword, "agent", "")
+			if !errors.Is(err, ErrPasswordManaged) {
+				t.Fatalf("pending rotation: %v", err)
+			}
+			got, err := s.store.GetUser(t.Context(), u.ID)
+			checkRecord(t, err)
+			if got.PasswordHash != u.PasswordHash || got.Status != identity.UserStatusPendingPasswordChange {
+				t.Fatal("pending password changed")
+			}
+		})
+	}
+}

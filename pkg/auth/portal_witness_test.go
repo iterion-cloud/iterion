@@ -57,7 +57,7 @@ func portalWitnesses(t *testing.T) {
 	portalGrants(t)
 	extraGrantWitnesses(t)
 	t.Run("W29/Admin", func(t *testing.T) {
-		s, u := passwordFixture(t, true)
+		s, u := unmanagedPasswordFixture(t, true)
 		askReset(t, s, u)
 		_, err := s.ConfirmPasswordReset(t.Context(), "synthetic", replacementPassword, "ua", "ip")
 		checkRecord(t, err)
@@ -74,7 +74,7 @@ func portalWitnesses(t *testing.T) {
 		}
 	})
 	t.Run("W49/Admin", func(t *testing.T) {
-		s, u := passwordFixture(t, true)
+		s, u := unmanagedPasswordFixture(t, true)
 		askReset(t, s, u)
 		_, err := s.ConfirmPasswordReset(t.Context(), "synthetic", replacementPassword, "ua", "ip")
 		checkRecord(t, err)
@@ -105,9 +105,11 @@ func portalWitnesses(t *testing.T) {
 			if reboot {
 				boot(t, s)
 			} else {
+				s.bootstrapAdminPassword = ""
 				pw = "operator-chosen-password"
 				_, err := s.ChangePasswordPending(t.Context(), u.Email, reset.Temporary, pw, "ua", "ip")
 				checkRecord(t, err)
+				s.bootstrapAdminPassword = initialPassword
 			}
 			actor := signInForAct(t, s, u, pw)
 			assertPlatform(t, s, actor, false)
@@ -351,7 +353,7 @@ func removeBootCredentials(t *testing.T, s *Service, id Identity, code string, l
 
 func portalGrants(t *testing.T) {
 	t.Run("W84/Grants", func(t *testing.T) {
-		s, u := passwordFixture(t, false)
+		s, u := unmanagedPasswordFixture(t, false)
 		before, err := s.Login(t.Context(), u.Email, initialPassword, "ua", "ip")
 		checkRecord(t, err)
 		actor, err := s.signer.Verify(before.AccessToken)

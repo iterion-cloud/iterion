@@ -8781,6 +8781,9 @@
           "name": {
             "type": "string"
           },
+          "password_managed": {
+            "type": "boolean"
+          },
           "recovery_pending": {
             "type": "boolean"
           },
@@ -9482,6 +9485,9 @@
           },
           "name": {
             "type": "string"
+          },
+          "password_managed": {
+            "type": "boolean"
           },
           "recovery_pending": {
             "type": "boolean"

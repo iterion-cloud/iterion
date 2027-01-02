@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Router } from "wouter";
 import { memoryLocation } from "wouter/memory-location";
-import { currentFormGeneration, request } from "@/api/client";
+import { ApiError, currentFormGeneration, request } from "@/api/client";
 import { listAdminUsers, updateAdminUser } from "@/api/admin";
 import { useServerInfoStore } from "@/store/serverInfo";
 import type { ServerInfo } from "@/api/types";
@@ -138,4 +138,49 @@ describe("admin account reset", () => {
     await waitFor(() => expect(updateAdminUser).toHaveBeenCalledWith("target", { status: "pending_password_change" }));
     expect(request).not.toHaveBeenCalled();
   });
+});
+
+it.each([true, false])("keeps managed actions hidden after a 409 (refresh succeeds: %s)", async (success) => {
+  vi.mocked(request).mockRejectedValueOnce(new ApiError(409, "Conflict", "password_managed"));
+  const { qc } = await resetDialog();
+  if (success) {
+    vi.mocked(listAdminUsers).mockResolvedValueOnce({ offset: 0, limit: 50, users: [{
+      id: "target", status: "disabled", email: "someone@example.test", created_at: "2026-09-17T09:00:00Z",
+      is_super_admin: false, password_managed: true,
+    }] });
+  } else {
+    vi.mocked(listAdminUsers).mockRejectedValueOnce(new ApiError(500, "Internal Server Error"));
+  }
+  submit();
+  await screen.findByText(/password managed by the deployment/i);
+  expect(screen.queryByText(/could not confirm the reset/i)).toBeNull();
+  await waitFor(() => expect(listAdminUsers).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(qc.getQueryState(["admin-users", 0, ""])?.status).toBe(success ? "success" : "error"));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Reset password" })).toBeNull());
+  expect(screen.queryByRole("button", { name: "Force password change" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Re-enable" })).toBeTruthy();
+  await act(async () => {
+    await qc.invalidateQueries({ queryKey: ["admin-users"] });
+  });
+  await screen.findByRole("button", { name: "Reset password" });
+  expect(screen.getByRole("button", { name: "Force password change" })).toBeTruthy();
+  expect(screen.queryByText(/password managed by the deployment/i)).toBeNull();
+});
+
+it("updates a filtered candidate list but preserves other users and pagination", async () => {
+  vi.mocked(request).mockRejectedValueOnce(new ApiError(409, "Conflict", "password_managed"));
+  const { qc } = await resetDialog();
+  const key = ["admin-users", "org-candidates", "example"];
+  const target = { id: "target", email: "someone@example.test" };
+  const other = { id: "other", email: "other@example.test", password_managed: false };
+  const page = { users: [other, target], offset: 0, limit: 20, query: "example" };
+  qc.setQueryDefaults(key, { gcTime: Infinity });
+  qc.setQueryData(key, page);
+  vi.mocked(listAdminUsers).mockRejectedValueOnce(new ApiError(500, "Internal Server Error"));
+  submit();
+  await screen.findByText(/password managed by the deployment/i);
+  expect(qc.getQueryData(key)).toEqual({
+    ...page, users: [other, { ...target, password_managed: true }],
+  });
+  qc.clear();
 });

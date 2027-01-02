@@ -146,6 +146,7 @@ var sentinelStatus = map[string]struct {
 	"auth.ErrPasswordRequired":         {auth.ErrPasswordRequired, http.StatusConflict},
 	"auth.ErrEmailDeliveryUnavailable": {auth.ErrEmailDeliveryUnavailable, http.StatusConflict},
 	"auth.ErrEmailDeclaredByOperator":  {auth.ErrEmailDeclaredByOperator, http.StatusConflict},
+	"auth.ErrPasswordManaged":          {auth.ErrPasswordManaged, http.StatusConflict},
 	// A patch naming Email without IfEmail is the writer's defect, never a
 	// client's: every writer names the address it replaces.
 	"identity.ErrEmailPatchUnguarded": {identity.ErrEmailPatchUnguarded, http.StatusInternalServerError},

@@ -577,8 +577,10 @@ func TestPolicyAssurance(t *testing.T) {
 			completeEnrollment(t, s, signInForAct(t, s, u, initialPassword))
 			if lost {
 				s.passwords = newArmedHasher(t, PasswordHasherOptions{Sealer: sealerOver(t, testKeyRing(t, "k2"), "k2")})
+				s.bootstrapAdminPassword = ""
 				askReset(t, s, u)
 				_, err := s.ConfirmPasswordReset(t.Context(), "synthetic", replacementPassword, "ua", "ip")
+				s.bootstrapAdminPassword = initialPassword
 				if !errors.Is(err, ErrSecondFactor) {
 					t.Fatal("mail replacement lost voluntary challenge")
 				}
@@ -649,7 +651,7 @@ func TestPolicyAssurance(t *testing.T) {
 		if !w.carry(8, account, mfa.Enroll, mfa.AccountSecurity, a, false).Verdict.Authority().Met {
 			t.Fatal("category minimum stranded first enrollment")
 		}
-		s, u := passwordFixture(t, true)
+		s, u := unmanagedPasswordFixture(t, true)
 		armPolicyClock(t, s)
 		reset := operatorReset(t, s, u)
 		res, err := s.ChangePasswordPending(t.Context(), u.Email, reset.Temporary, replacementPassword, "ua", "ip")

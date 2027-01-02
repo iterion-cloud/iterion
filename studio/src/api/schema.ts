@@ -12056,6 +12056,7 @@ export interface components {
             is_super_admin: boolean;
             last_login_at?: string;
             name?: string;
+            password_managed?: boolean;
             recovery_pending?: boolean;
             status: string;
             updated_at?: string;
@@ -12258,6 +12259,7 @@ export interface components {
             is_super_admin: boolean;
             last_login_at?: string;
             name?: string;
+            password_managed?: boolean;
             recovery_pending?: boolean;
             status: string;
             updated_at?: string;

@@ -102,6 +102,7 @@ type OrgTreeView struct {
 }
 
 type UserView struct {
+	PasswordManaged bool   `json:"password_managed,omitempty"`
 	RecoveryPending *bool  `json:"recovery_pending,omitempty"`
 	ID              string `json:"id"`
 	Email           string `json:"email"`
@@ -198,13 +199,14 @@ func (s *Server) profileView(ctx context.Context, u identity.User) (UserView, er
 
 func (s *Server) toUserView(u identity.User) UserView {
 	v := UserView{
-		ID:           u.ID,
-		Email:        u.Email,
-		Name:         u.Name,
-		Status:       string(u.Status),
-		IsSuperAdmin: u.IsSuperAdmin,
-		GatewayAdmin: u.GatewayAdmin,
-		CreatedAt:    u.CreatedAt.Format(time.RFC3339),
+		PasswordManaged: s.authSvc.PasswordManaged(u.Email),
+		ID:              u.ID,
+		Email:           u.Email,
+		Name:            u.Name,
+		Status:          string(u.Status),
+		IsSuperAdmin:    u.IsSuperAdmin,
+		GatewayAdmin:    u.GatewayAdmin,
+		CreatedAt:       u.CreatedAt.Format(time.RFC3339),
 	}
 	// A zero UpdatedAt renders as year 1 rather than as "unknown" — rows
 	// predating the field would read as edited in the year 1.
@@ -363,6 +365,9 @@ func (s *Server) authError(w http.ResponseWriter, r *http.Request, err error) {
 		return
 	}
 	switch {
+	case errors.Is(err, auth.ErrPasswordManaged):
+		s.credentialError(w, r, http.StatusConflict, "password_managed", auth.ErrPasswordManaged.Error())
+		return
 	case errors.Is(err, auth.ErrMFAUnknown):
 		s.credentialError(w, r, http.StatusServiceUnavailable, "mfa_state_unknown", auth.ErrMFAUnknown.Error())
 		return
@@ -751,6 +756,7 @@ func mapAuthErrorStatus(err error) int {
 		errors.Is(err, auth.ErrPasswordRequired),
 		errors.Is(err, auth.ErrEmailDeliveryUnavailable),
 		errors.Is(err, auth.ErrEmailDeclaredByOperator),
+		errors.Is(err, auth.ErrPasswordManaged),
 		errors.Is(err, identity.ErrInvitationUsed),
 		errors.Is(err, auth.ErrLastOrgOwner):
 		return http.StatusConflict
