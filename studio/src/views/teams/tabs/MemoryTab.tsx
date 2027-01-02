@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { InlineBanner } from "@/components/ui/InlineBanner";
+import { isScopedPane } from "@/lib/scope";
 import { clickableRowProps } from "@/lib/a11y";
 import { formatDateTime } from "@/lib/format";
 
@@ -10,11 +11,14 @@ import {
   type MemoryVisibility,
   getMemoryUsage,
   listMemoryDocuments,
-  memoryExportURL,
+  exportMemorySpace,
+  memoryDocumentURL,
   readMemoryDocument,
 } from "@/api/memory";
 import { fmtBytes, pct } from "@/api/usage";
 
+import { CopyButton } from "@/components/ui/CopyButton";
+import { downloadBlob } from "@/lib/download";
 import { Button } from "@/components/ui/Button";
 import { Combobox, type ComboboxOption } from "@/components/ui/Combobox";
 import { EmptyState } from "@/components/ui/EmptyState";
@@ -22,7 +26,8 @@ import { Input } from "@/components/ui/Input";
 import { Select } from "@/components/ui/Select";
 import { Spinner } from "@/components/ui/Spinner";
 import { useAsyncAction } from "@/hooks/useAsyncAction";
-import { useBotsStore } from "@/store/bots";
+import { useAuth } from "@/auth/AuthContext";
+import { listTeamBots, type BotEntryWithSchema } from "@/api/bots";
 
 interface Props {
   teamID: string;
@@ -40,22 +45,36 @@ const VISIBILITIES: Array<{ id: MemoryVisibility; label: string; needsBot?: bool
   { id: "global", label: "Global (instance-wide, read-only)" },
 ];
 
-export default function MemoryTab({ teamID: _teamID }: Props) {
+export default function MemoryTab({ teamID }: Props) {
+  return <TeamMemory key={teamID} teamID={teamID} />;
+}
+
+function TeamMemory({ teamID }: Props) {
   const [ref, setRef] = useState<MemorySpaceRef>({ name: "default", visibility: "org" });
   const [usage, setUsage] = useState<{ used: number; quota: number } | null>(null);
   const [docs, setDocs] = useState<MemoryDocumentMeta[]>([]);
   const [selected, setSelected] = useState<MemoryDocumentMeta | null>(null);
-  const [body, setBody] = useState<string>("");
+  const [body, setBody] = useState<string | null>(null);
+  // A list and its links refer to the space that produced it, even while
+  // someone is editing the inputs for the next Load.
+  const [loaded, setLoaded] = useState<MemorySpaceRef | null>(null);
   const [unavailable, setUnavailable] = useState(false);
-  // Bots come from the shared catalog cache so the picker matches every
-  // other bot-scoped surface (Bindings, Webhooks). freeSolo keeps
-  // typed-only ids (a bot not in the catalog, or an obsolete slug) usable.
-  const bots = useBotsStore((s) => s.bots) ?? [];
-  const fetchBots = useBotsStore((s) => s.fetch);
+  // The global catalog can outlive an active-team switch. Fetch fresh
+  // suggestions only when needed. A different team's page uses free entry.
+  const { activeTeamID } = useAuth();
+  const localCatalog = activeTeamID === teamID;
+  const [bots, setBots] = useState<BotEntryWithSchema[]>([]);
   useEffect(() => {
-    void fetchBots();
-  }, [fetchBots]);
-  const botOptions: ComboboxOption[] = bots.map((b) => ({
+    if (!localCatalog || ref.visibility !== "bot") return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void listTeamBots(teamID, signal).then(
+      (items) => { if (!signal.aborted) setBots(items); },
+      () => { if (!signal.aborted) setBots([]); }, // freeSolo still accepts an id
+    );
+    return () => controller.abort();
+  }, [teamID, localCatalog, ref.visibility]);
+  const botOptions: ComboboxOption[] = (localCatalog ? bots : []).map((b) => ({
     value: b.name,
     label: b.name,
     description: b.display_name && b.display_name !== b.name ? b.display_name : undefined,
@@ -67,21 +86,30 @@ export default function MemoryTab({ teamID: _teamID }: Props) {
   // invoking run() (so busy doesn't flip on for a validation error).
   const { busy: loading, error: err, run, setError } = useAsyncAction();
 
+  const needsProject = ref.visibility === "bot" || ref.visibility === "project";
   const reload = () => {
+    if (needsProject && !ref.project) {
+      setError("This visibility needs a project id.");
+      return;
+    }
     if (ref.visibility === "bot" && !ref.bot) {
       setError("This visibility needs a bot id.");
       return;
     }
+    setLoaded(null);
+    setUsage(null);
+    setDocs([]);
+    setSelected(null);
+    setBody(null);
     void run(async () => {
       try {
         const [u, d] = await Promise.all([
-          getMemoryUsage(ref).then((x) => ({ used: x.used_bytes, quota: x.quota_bytes })),
-          listMemoryDocuments(ref),
+          getMemoryUsage(teamID, ref).then((x) => ({ used: x.used_bytes, quota: x.quota_bytes })),
+          listMemoryDocuments(teamID, ref),
         ]);
         setUsage(u);
         setDocs(d);
-        setSelected(null);
-        setBody("");
+        setLoaded(ref);
         setUnavailable(false);
       } catch (e) {
         if (e instanceof FeatureUnavailableError) {
@@ -99,10 +127,11 @@ export default function MemoryTab({ teamID: _teamID }: Props) {
   }, []);
 
   const open = (d: MemoryDocumentMeta) => {
+    if (!loaded || loading) return;
     setSelected(d);
-    setBody("");
+    setBody(null);
     void run(async () => {
-      const txt = await readMemoryDocument(ref, d.path);
+      const txt = await readMemoryDocument(teamID, loaded, d.path);
       setBody(txt);
     });
   };
@@ -116,6 +145,7 @@ export default function MemoryTab({ teamID: _teamID }: Props) {
     );
   }
 
+  const link = !isScopedPane() && loaded && selected && body !== null && memoryDocumentURL(teamID, loaded, selected.path);
   const cur = VISIBILITIES.find((v) => v.id === ref.visibility);
 
   return (
@@ -132,7 +162,7 @@ export default function MemoryTab({ teamID: _teamID }: Props) {
           <Select
             value={ref.visibility}
             onChange={(e) =>
-              setRef((r) => ({ ...r, visibility: e.target.value as MemoryVisibility }))
+              setRef((r) => ({ ...r, visibility: e.target.value as MemoryVisibility, bot: undefined }))
             }
           >
             {VISIBILITIES.map((v) => (
@@ -153,18 +183,23 @@ export default function MemoryTab({ teamID: _teamID }: Props) {
         {cur?.needsBot && (
           <label className="block text-xs">
             <div className="text-fg-muted mb-1">Bot id</div>
-            <Combobox
+            {localCatalog ? <Combobox
               value={ref.bot ?? ""}
               options={botOptions}
               onChange={(v) => setRef((r) => ({ ...r, bot: v || undefined }))}
               placeholder="Pick or type a bot id"
               freeSolo
-            />
+            /> : <Input
+              value={ref.bot ?? ""}
+              onChange={(e) => setRef((r) => ({ ...r, bot: e.target.value || undefined }))}
+              placeholder="Pick or type a bot id"
+            />}
           </label>
         )}
         <label className="block text-xs">
-          <div className="text-fg-muted mb-1">Project (optional)</div>
+          <div className="text-fg-muted mb-1">Project {needsProject ? "(required)" : "(optional)"}</div>
           <Input
+            required={needsProject}
             value={ref.project ?? ""}
             onChange={(e) => setRef((r) => ({ ...r, project: e.target.value }))}
             placeholder=""
@@ -176,12 +211,13 @@ export default function MemoryTab({ teamID: _teamID }: Props) {
         <Button size="sm" variant="primary" loading={loading} onClick={() => void reload()}>
           Load
         </Button>
-        <a
-          href={memoryExportURL(ref)}
-          className="inline-flex items-center text-xs text-fg-muted hover:text-fg-default underline"
-        >
+        <Button size="sm" disabled={loading || !loaded} onClick={() => void run(async () => {
+          if (!loaded) return;
+          const archive = await exportMemorySpace(teamID, loaded);
+          downloadBlob(archive, "memory-export.tar.gz");
+        })}>
           Export space (.tar.gz)
-        </a>
+        </Button>
       </div>
 
       {usage && (
@@ -239,17 +275,18 @@ export default function MemoryTab({ teamID: _teamID }: Props) {
         <div>
           <h3 className="font-medium mb-2">
             Preview {selected ? <span className="font-mono text-xs">{selected.path}</span> : null}
+            {link && <CopyButton value={link} label="Copy team link" describes={selected?.path} />}
           </h3>
           {selected ? (
-            body ? (
+            body !== null ? (
               <pre className="bg-surface-1 border border-border-subtle rounded p-3 text-xs whitespace-pre-wrap break-words max-h-[60vh] overflow-auto">
-                {body}
+                {body || "Empty document"}
               </pre>
-            ) : (
+            ) : loading ? (
               <div className="flex items-center justify-center rounded border border-border-subtle bg-surface-1 p-6">
                 <Spinner size="sm" label="Loading document" />
               </div>
-            )
+            ) : null
           ) : (
             <EmptyState message="Pick a document on the left to preview it." />
           )}

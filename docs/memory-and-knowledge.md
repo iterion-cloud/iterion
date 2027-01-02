@@ -99,6 +99,26 @@ meets the 1 GiB default until the override is written again
 ([#3754](https://github.com/iterion-cloud/iterion/issues/3754)). The per-space write CAS
 is what actually blocks an over-budget write.
 
+## Share a team document in Studio
+
+In a browser, on the team's **Memory** tab, load a shared space (visibility `org`) and
+open a document. **Copy team link** copies its address, for example
+`/studio/teams/team-a/memory/notes/start/index.md`. The reader signs in and
+sees the Markdown as plain text. The server checks access to the named team
+on every read. Opening the link leaves the current team unchanged.
+Desktop workspace panes omit the copy action because their local connection
+addresses cannot be shared with another device.
+
+Links are available for shared spaces without project or bot qualifiers
+when the team, space and each document path segment use URL-safe letters
+(ASCII), digits, dots, underscores, tildes or hyphens. Other names remain
+browsable in the tab. Only send links to the intended readers. The URL
+contains the team ID, space name and document path.
+
+A raw `/api/memory/doc` URL uses the session's active team when opened in
+a browser. Use the Studio link for sharing across teams. The Studio reader
+and the Memory tab send the team's ID in `X-Iterion-Team`.
+
 ## REST surface
 
 | Method | Path | Auth | Purpose |

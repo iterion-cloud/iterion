@@ -1,9 +1,10 @@
 // Shared-memory REST client. Mirrors pkg/server/memory_routes.go +
 // pkg/knowledge/iface.go. Spaces are addressed by query params; the
-// tenant/user come from the auth identity (cookie), never the URL.
+// tenant/user come from the server-verified identity. Team pages must
+// address their subject explicitly, even if another tab changed teams.
 
-import { ApiError, FeatureUnavailableError, extractErrorMessage, guard404, request } from "./client";
-import { apiBase } from "@/lib/scope";
+import { apiRequest, FeatureUnavailableError, guard404, request } from "./client";
+import { studioBase } from "@/lib/scope";
 
 export { FeatureUnavailableError };
 
@@ -41,8 +42,6 @@ export interface MemoryDocumentMeta {
   blob_key?: string;
 }
 
-const BASE_URL = apiBase().replace(/\/$/, "");
-
 function spaceQuery(ref: MemorySpaceRef, extra?: Record<string, string>): string {
   const sp = new URLSearchParams();
   sp.set("name", ref.name);
@@ -53,41 +52,48 @@ function spaceQuery(ref: MemorySpaceRef, extra?: Record<string, string>): string
   return sp.toString();
 }
 
-export function getMemoryUsage(ref: MemorySpaceRef): Promise<MemoryUsage> {
-  return guard404("memory", () => request<MemoryUsage>(`/memory/usage?${spaceQuery(ref)}`));
+// Accept only unambiguous URL segments in share links. Other names remain
+// readable through the regular memory browser.
+function segment(s: string): boolean {
+  return !!s && s !== "." && s !== ".." && /^[a-zA-Z0-9._~-]+$/.test(s);
+}
+
+export function memoryDocumentURL(team: string, ref: MemorySpaceRef, path: string): string | null {
+  if (ref.visibility !== "org" || ref.project || ref.bot ||
+      !segment(team) || !segment(ref.name) || !path.split("/").every(segment)) return null;
+  return window.location.origin + studioBase() + "/teams/" + team + "/memory/" + ref.name + "/" + path;
+}
+
+function teamRead(team: string, signal?: AbortSignal): RequestInit {
+  if (!segment(team)) throw new Error("Missing or invalid team.");
+  return { headers: { "X-Iterion-Team": team }, cache: "no-store", signal };
+}
+
+export function getMemoryUsage(team: string, ref: MemorySpaceRef): Promise<MemoryUsage> {
+  return guard404("memory", () => request<MemoryUsage>(`/memory/usage?${spaceQuery(ref)}`, teamRead(team)));
 }
 
 export async function listMemoryDocuments(
-  ref: MemorySpaceRef,
-  dir?: string,
+  team: string, ref: MemorySpaceRef, dir?: string,
 ): Promise<MemoryDocumentMeta[]> {
   return guard404("memory", async () => {
     const extra = dir ? { dir } : undefined;
     const r = await request<{ documents: MemoryDocumentMeta[] }>(
-      `/memory/docs?${spaceQuery(ref, extra)}`,
+      `/memory/docs?${spaceQuery(ref, extra)}`, teamRead(team),
     );
     return r.documents ?? [];
   });
 }
 
-// readMemoryDocument fetches the raw markdown body (Content-Type:
-// text/markdown). The shared `request()` wrapper assumes JSON, so we
-// hit fetch directly here.
-export async function readMemoryDocument(
-  ref: MemorySpaceRef,
-  path: string,
+export function readMemoryDocument(
+  team: string, ref: MemorySpaceRef, path: string, signal?: AbortSignal,
 ): Promise<string> {
-  const url = `${BASE_URL}/memory/doc?${spaceQuery(ref, { path })}`;
-  const res = await fetch(url, { credentials: "include" });
-  if (res.status === 404) {
-    throw new FeatureUnavailableError("memory", `document ${path} not found`);
-  }
-  if (!res.ok) {
-    throw new ApiError(res.status, `API error ${res.status}: ${await extractErrorMessage(res)}`);
-  }
-  return res.text();
+  return apiRequest<string>(
+    `/api/memory/doc?${spaceQuery(ref, { path })}`, teamRead(team, signal), false, "text",
+  );
 }
 
-export function memoryExportURL(ref: MemorySpaceRef): string {
-  return `${BASE_URL}/memory/export?${spaceQuery(ref)}`;
+// A plain anchor cannot carry the team's header and might export a different space.
+export function exportMemorySpace(team: string, ref: MemorySpaceRef): Promise<Blob> {
+  return apiRequest<Blob>(`/api/memory/export?${spaceQuery(ref)}`, teamRead(team), false, "blob");
 }

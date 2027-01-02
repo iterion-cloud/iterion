@@ -14,7 +14,7 @@ The steps below are the record of that path; the feature page, [memory and knowl
 
 | Actor | Action | Code |
 |---|---|---|
-| studio | Team page, Memory tab: one Load fetches usage and the document list, opening a row reads its body, and the export link streams the archive. The tab is read-only — no client writes, deletes or imports — and `bot` with no bot id is refused locally before any request | `MemoryTab`, `getMemoryUsage`, `listMemoryDocuments`, `readMemoryDocument`, `memoryExportURL` |
+| studio | The Memory tab scopes usage, listing, preview and archive download to the displayed team. A shared document link reads the named team’s document without changing the active team. Both views are read-only. | `MemoryTab`, `MemoryDocumentPage`, `getMemoryUsage`, `listMemoryDocuments`, `readMemoryDocument`, `exportMemorySpace` |
 | server | refuses a state-changing `/api/` request whose `Origin` the deployment does not recognise, before any credential is read — the repository's one CSRF boundary, which on this surface means `PUT /doc`, `DELETE /doc` and `POST /import` | `authMiddleware`, `originGateAllows`, `requireSafeOrigin` |
 | server | resolves the bearer, then stamps the identity's `TeamID` as the store tenant — the only source of tenancy a memory space has | `requireAuth`, `stampAuthedContext`, `tenantFreePrefixes` |
 | server | builds the `SpaceRef` from the query plus the identity: there is no `?user=`, so a `user` space is always the caller's own, and `global` is forced tenant-less | `memoryRef`, `ResolveSpaceRef`, `SpaceRef.Validate` |
