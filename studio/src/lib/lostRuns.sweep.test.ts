@@ -191,7 +191,6 @@ const EXPECTED: Record<string, Counts & { why: string }> = {
   "/src/lib/cdpClient.ts": { unguarded: 0, guarded: 1, src: 0, why: "the CDP socket" },
   "/src/api/bots.ts": { unguarded: 1, guarded: 0, src: 0, why: "bot uploads" },
   "/src/api/configShare.ts": { unguarded: 1, guarded: 0, src: 0, why: "share links" },
-  "/src/api/memory.ts": { unguarded: 1, guarded: 0, src: 0, why: "memory documents" },
   "/src/api/signOutMachine.ts": { unguarded: 1, guarded: 0, src: 0, why: "logout" },
   "/src/api/workspaceHandoff.ts": { unguarded: 1, guarded: 0, src: 0, why: "workspace handoffs: no run path; the body carries each run's birth" },
   "/src/api/ws.ts": { unguarded: 1, guarded: 0, src: 0, why: "the file-watcher socket (/api/ws)" },
