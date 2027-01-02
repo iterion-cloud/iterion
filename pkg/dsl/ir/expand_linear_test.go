@@ -6,9 +6,10 @@ import (
 )
 
 // baselineExpandWithDefault is the forward-scanning implementation this
-// package used before the single pass, kept verbatim as the ORACLE: the
-// rewrite is a performance change, so its whole claim is that it answers
-// identically. Two implementations, one differential test — a rewrite
+// package used before the single pass, kept as the ORACLE: the rewrite is a
+// performance change, so its whole claim is that it answers identically. It
+// states the grammar of a bare name on its own terms, not through the
+// predicate the pass calls. Two implementations, one differential test — a rewrite
 // "verified" by re-reading it proves nothing.
 func baselineExpandWithDefault(s string, lookup func(string) string) string {
 	if lookup == nil {
@@ -21,7 +22,8 @@ func baselineExpandWithDefault(s string, lookup func(string) string) string {
 			for end < len(s) && (isAlnum(s[end]) || s[end] == '_') {
 				end++
 			}
-			if end > i+1 {
+			// A name starts with a letter or an underscore: `$5` is text.
+			if end > i+1 && (s[i+1] < '0' || s[i+1] > '9') {
 				b.WriteString(lookup(s[i+1 : end]))
 				i = end
 				continue
@@ -71,6 +73,8 @@ func expandCorpus() []string {
 	return []string{
 		"", "plain", "$", "${", "}", "${}", "$}", "{$}", "$$", "${{}}",
 		"$HOME", "$HOME/sub", "costs $5", "100$", "a$b", "$_x", "$1", "$?",
+		"$80 million", "$142M", "$5$HOME", "$HOME$5", "a$5b", "$5_x", "$_5", "${5}",
+		"${UNSET:-$5}", "${UNSET:-${UNSET:-$80 million}}", "${SET:-$5}",
 		"awk '{print $1}'", `sed 's/${x}/y/'`, `c:\path\$x`, "50%", "a}b",
 		"${SET}", "${UNSET}", "${UNSET:-}", "${UNSET:-fb}", "${SET:-fb}",
 		"${A:-${B:-c}}", "${SET:-${UNSET:-c}}", "${UNSET:-${SET:-c}}",

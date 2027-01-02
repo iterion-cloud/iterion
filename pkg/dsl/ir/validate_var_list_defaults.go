@@ -46,8 +46,8 @@ func varListDefaultShifts(w *Workflow) map[string]listDefaultShift {
 		if err != nil {
 			continue
 		}
-		// The reading the engine gave this text before it was shared with
-		// the override path: expanded, never narrowed.
+		// The text a site written against the default's spelling expects:
+		// expanded as any non-document var's is, never narrowed.
 		was := ExpandWithDefault(text, noEnvLookup)
 		if read == was {
 			continue

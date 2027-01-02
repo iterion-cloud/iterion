@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/iterion-cloud/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/sandbox/netproxy"
 )
 
 // The fail-closed rule expansion (#2099): a reference that resolves to
@@ -64,5 +65,27 @@ func TestResolveNetworkPolicy_DefaultedReferenceFillsTheRule(t *testing.T) {
 	}
 	if len(rules) != 1 || rules[0] != "api.us.example.com" {
 		t.Errorf("rules = %v, want [api.us.example.com]", rules)
+	}
+}
+
+// `$1` names no variable, so the expansion leaves it as written and the rule
+// reaches the compiler, which refuses it: a run does not start behind a deny
+// rule that denies nothing.
+func TestNetworkRuleWithANumberedDollarRefusesTheStart(t *testing.T) {
+	for _, tc := range []struct {
+		mode sandbox.NetworkMode
+		rule string
+	}{
+		{sandbox.NetworkModeDenylist, "$1"},
+		{sandbox.NetworkModeAllowlist, "!$1"},
+	} {
+		spec := &sandbox.Spec{Network: &sandbox.Network{Mode: tc.mode, Rules: []string{tc.rule}}}
+		mode, rules, err := ResolveNetworkPolicy(spec)
+		if err == nil {
+			_, err = netproxy.Compile(mode, rules)
+		}
+		if err == nil {
+			t.Errorf("%s rule %q was accepted as %v: it matches no host, so it fails open", tc.mode, tc.rule, rules)
+		}
 	}
 }

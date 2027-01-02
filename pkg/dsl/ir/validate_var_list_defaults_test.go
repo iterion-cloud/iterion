@@ -217,7 +217,8 @@ func TestResolveVarText_ExpandsThenCoerces(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 // A document's `$` is data. The braced-only reading is what lets a `json`
-// var carry `$5` and `{print $1}` while `${PROJECT_DIR}` still resolves.
+// var carry `$SET` while `${PROJECT_DIR}` still resolves. A `$` before a
+// digit is text under both readings: no environment variable is named `5`.
 func TestExpandBracedWithDefault_LeavesBareDollarAlone(t *testing.T) {
 	lookup := func(k string) string {
 		if k == "SET" {
@@ -226,8 +227,9 @@ func TestExpandBracedWithDefault_LeavesBareDollarAlone(t *testing.T) {
 		return ""
 	}
 	cases := []struct{ in, braced, full string }{
-		{"costs $5", "costs $5", "costs "},
-		{"{print $1}", "{print $1}", "{print }"},
+		{"costs $5", "costs $5", "costs $5"},
+		{"{print $1}", "{print $1}", "{print $1}"},
+		{"costs $5 in $SET", "costs $5 in $SET", "costs $5 in value"},
 		{"$SET", "$SET", "value"},
 		{"${SET}", "value", "value"},
 		{"${UNSET:-fallback}", "fallback", "fallback"},

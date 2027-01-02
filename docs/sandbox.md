@@ -935,7 +935,9 @@ silently dropping it — a dropped allowlist rule would merely confuse,
 but a dropped denylist rule would fail *open*. The test is
 **per reference**, not the rule's whole text: `api.${REGION}.example.com`
 with `REGION` unset expands to a pattern no host matches, the same silent
-drop in worse disguise. A rule every reference explicitly defaults is the
+drop in worse disguise. A rule that still holds a `$` once expanded (`$1`,
+an unclosed `${`) is refused too: no host name carries one. A rule every
+reference explicitly defaults is the
 author's "no rule when unset" — `rules: ["${EXTRA_EGRESS:-}"]` is dropped
 when the variable is absent, the one greppable opt-out.
 

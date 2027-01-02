@@ -1530,6 +1530,10 @@ func ExpandWithDefaultReport(s string, lookup func(string) string) (out string, 
 //
 // An empty lookup result means "unset", so `:-` fires: that is shell `:-`
 // (as opposed to `-`), and it is what ExpandEnvWithDefault already promised.
+//
+// A bare `$NAME` is a reference when NAME starts with a letter or an
+// underscore. A `$` before a digit is text: a launch value carries prose, and
+// `$80 million` is an amount.
 func ExpandWithDefault(s string, lookup func(string) string) string {
 	out, _ := expandWithDefault(s, lookup, expandPolicy{})
 	return out
@@ -1539,9 +1543,9 @@ func ExpandWithDefault(s string, lookup func(string) string) string {
 // `${VAR:-default}` — and leaves a bare `$NAME` exactly as written.
 //
 // It is the reading a value that is itself a DOCUMENT owes its author: a
-// `json` var's text is data, where `$5` is five dollars and `awk '{print
-// $1}'` is a program, and expanding those to the empty string corrupts the
-// document silently. The same distinction is why a tool `command:` body
+// `json` var's text is data, where `$total` may be a key or a program's own
+// variable, and expanding it to the empty string corrupts the document
+// silently. The same distinction is why a tool `command:` body
 // expands braces only (expandBracedEnv): the author's `$?`, `$1` and `$ec`
 // belong to the shell, not to iterion.
 func ExpandBracedWithDefault(s string, lookup func(string) string) string {
@@ -1667,7 +1671,7 @@ func expandWithDefaultContext(ctx context.Context, s string, lookup func(string)
 			i++
 			continue
 		}
-		if !policy.bracedOnly && s[i] == '$' && i+1 < len(s) && s[i+1] != '{' {
+		if !policy.bracedOnly && s[i] == '$' && i+1 < len(s) && startsEnvName(s[i+1]) {
 			end := i + 1
 			for end < len(s) && (isAlnum(s[end]) || s[end] == '_') {
 				if err := ctx.Err(); err != nil {
@@ -1675,19 +1679,17 @@ func expandWithDefaultContext(ctx context.Context, s string, lookup func(string)
 				}
 				end++
 			}
-			if end > i+1 {
-				v := lookup(s[i+1 : end])
-				if err := ctx.Err(); err != nil {
-					return "", visited, err
-				}
-				if v != "" || !policy.keepUnresolved {
-					cur = append(cur, v...)
-				} else {
-					cur = append(cur, s[i:end]...)
-				}
-				i = end
-				continue
+			v := lookup(s[i+1 : end])
+			if err := ctx.Err(); err != nil {
+				return "", visited, err
 			}
+			if v != "" || !policy.keepUnresolved {
+				cur = append(cur, v...)
+			} else {
+				cur = append(cur, s[i:end]...)
+			}
+			i = end
+			continue
 		}
 		cur = append(cur, s[i])
 		i++
@@ -1735,6 +1737,13 @@ func resolveBracedSegment(inner string, lookup func(string) string, policy expan
 		return v
 	}
 	return "${" + inner + "}"
+}
+
+// startsEnvName reports whether c can open a bare `$NAME`: a letter or an
+// underscore. A digit opens no environment variable name, so `$80 million`
+// is an amount and stays as written.
+func startsEnvName(c byte) bool {
+	return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }
 
 func isAlnum(c byte) bool {
