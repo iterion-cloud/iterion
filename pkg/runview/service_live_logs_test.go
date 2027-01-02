@@ -798,8 +798,19 @@ func TestBoundLogStatusReadRefusalEndsTheStream(t *testing.T) {
 func TestTerminalRunWithoutLaneEndsAfterASettle(t *testing.T) {
 	svc, native := newLogLaneService(t)
 	seedLogLaneRun(t, native, "r", store.RunStatusFinished)
-	tightenLogLaneWait(t, 100*time.Millisecond)
-	tightenBoundLogPoll(t, 20*time.Millisecond)
+
+	// Keep both status polls and drain ticks inside the shorter window.
+	const window = 20 * time.Millisecond
+	prevSettle, prevEvery := logTerminalSettle, logTerminalSettleEvery
+	logTerminalSettle, logTerminalSettleEvery = window, time.Millisecond
+	t.Cleanup(func() { logTerminalSettle, logTerminalSettleEvery = prevSettle, prevEvery })
+	tightenBoundLogPoll(t, time.Millisecond)
+
+	// The first poll precedes arming the window. Measure at the decision
+	// so a slow final drain cannot hide an early end.
+	var firstPoll, decision time.Time
+	svc.liveEvents.beforeLogStatusPoll = sync.OnceFunc(func() { firstPoll = time.Now() })
+	svc.liveEvents.beforeLogSettleEnd = func() { decision = time.Now() }
 
 	sub := subscribeBoundLogs(t, svc, "r")
 	sink := newLogSink(sub)
@@ -807,8 +818,14 @@ func TestTerminalRunWithoutLaneEndsAfterASettle(t *testing.T) {
 	if text != "" || len(errs) != 0 {
 		t.Fatalf("text = %q errors = %v, want a clean empty end", text, errs)
 	}
-	if by, _ := svc.liveEvents.logEndBy("r"); by != logEndBySettle {
-		t.Fatalf("endBy = %q, want settle", by)
+	if firstPoll.IsZero() || decision.IsZero() {
+		t.Fatal("stream ended without both a status poll and a settle decision")
+	}
+	if elapsed := decision.Sub(firstPoll); elapsed < window {
+		t.Fatalf("settle decision after %v, want at least %v from the first poll", elapsed, window)
+	}
+	if by, applies := svc.liveEvents.logEndBy("r"); by != logEndBySettle || applies != 1 {
+		t.Fatalf("end by %q applied %d times, want one settle", by, applies)
 	}
 }
 
