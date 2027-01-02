@@ -208,6 +208,13 @@ func compileRule(raw string) (rule, error) {
 	}
 	raw = strings.ToLower(raw)
 
+	// No host name, address or range carries a `$`: a rule that still holds
+	// one is a reference its author misspelled (`$1`, an unclosed `${`). It
+	// would match nothing, which opens a denylist and drops an exclusion.
+	if strings.Contains(raw, "$") {
+		return r, &ErrInvalidRule{Raw: raw, Reason: "a `$` is not part of a host name; an environment reference is ${NAME}, and a name starts with a letter or an underscore"}
+	}
+
 	// CIDR range
 	if strings.Contains(raw, "/") {
 		_, ipnet, err := net.ParseCIDR(raw)

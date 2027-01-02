@@ -1,7 +1,9 @@
 package netproxy
 
 import (
+	"errors"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/iterion-cloud/iterion/pkg/secrets"
@@ -392,6 +394,31 @@ func TestCompileRefusesEveryOtherWildcardShape(t *testing.T) {
 	for _, raw := range []string{"a*b.com", "github.com.*", "*.x.*.com", "bedrock.**.amazonaws.com", "**.x.*.com", "a.*"} {
 		if _, err := Compile(ModeAllowlist, []string{raw}); err == nil {
 			t.Errorf("Compile(%q) accepted a wildcard shape the grammar does not define", raw)
+		}
+	}
+}
+
+// A rule that still holds a `$` matches no host: kept, it would open a
+// denylist and silently drop an allowlist's exclusion.
+func TestCompileRefusesARuleThatStillHoldsADollar(t *testing.T) {
+	for _, tc := range []struct {
+		mode Mode
+		rule string
+	}{
+		{ModeDenylist, "$1"},
+		{ModeDenylist, "a$.evil.com"},
+		{ModeDenylist, "${unclosed.evil.com"},
+		{ModeAllowlist, "!$1"},
+		{ModeAllowlist, "**.$5.corp.example"},
+	} {
+		_, err := Compile(tc.mode, []string{tc.rule})
+		var invalid *ErrInvalidRule
+		if !errors.As(err, &invalid) {
+			t.Errorf("Compile(%s, %q) = %v, want ErrInvalidRule", tc.mode, tc.rule, err)
+			continue
+		}
+		if !strings.Contains(invalid.Reason, "`$`") {
+			t.Errorf("Compile(%s, %q) refused for %q, want the `$` named", tc.mode, tc.rule, invalid.Reason)
 		}
 	}
 }

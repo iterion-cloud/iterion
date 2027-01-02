@@ -657,14 +657,14 @@ func TestC165WarnsButNeverBlocks(t *testing.T) {
 
 // TestCarriesLiveReferenceAsksTheExpander pins the rule C165's skip rests
 // on to the expander's BEHAVIOUR, not to a spelling. A `$` is not a
-// reference: the first six values below are left exactly as written by the
-// run, so the compiler can still judge them — and a `strings.ContainsRune`
-// rule shipped all six unchecked.
+// reference: every value of inert that holds one is left exactly as written by
+// the run, so the compiler can still judge it — and a `strings.ContainsRune`
+// rule shipped them all unchecked.
 //
 // Mutation that reddens it: carriesLiveReference → strings.ContainsRune(s, '$').
 func TestCarriesLiveReferenceAsksTheExpander(t *testing.T) {
-	inert := []string{"yolo$", "$", "yolo${", "$$", "100$", "yo$-lo", "yolo", ""}
-	live := []string{"${A}", "${A:-yolo}", "$A", "a$b", "$1x", "yo$$lo"}
+	inert := []string{"yolo$", "$", "yolo${", "$$", "100$", "yo$-lo", "$5", "$1x", "a$80b", "yolo", ""}
+	live := []string{"${A}", "${A:-yolo}", "$A", "a$b", "$_1", "$5$A", "yo$$lo"}
 
 	loud := func(string) string { return "!!!REWRITTEN!!!" }
 	for _, s := range inert {
