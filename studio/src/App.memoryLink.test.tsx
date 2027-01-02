@@ -16,10 +16,11 @@ afterEach(() => {
 });
 
 it.each([
-  ["config_editor", "listed"], ["config_curator", "listed"],
+  ["config_editor", "current"], ["config_editor", "listed"], ["config_curator", "listed"],
   ["config_editor", "standalone"], ["config_curator", "standalone"],
   ["config_editor", "empty"], ["config_curator", "empty"], ["viewer", "empty"],
 ] as const)("opens only the linked reader with %s in the active team (org tree: %s)", async (role, tree) => {
+  const target = tree === "current" ? "b" : "a";
   const reads: string[] = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     if (url === "/api/server/info") return Response.json({ auth_required: true, mode: "cloud" });
@@ -38,10 +39,10 @@ it.each([
     return Response.json({});
   }));
   useServerInfoStore.setState({ info: null, loading: false, error: null });
-  window.history.replaceState({}, "", "/studio/teams/a/memory/notes/index.md");
+  window.history.replaceState({}, "", `/studio/teams/${target}/memory/notes/index.md`);
   render(<QueryClientProvider client={new QueryClient()}><App /></QueryClientProvider>);
   await screen.findByText("Shared document");
-  expect(reads).toEqual(["a"]);
+  expect(reads).toEqual([target]);
   expect(screen.queryByText("Operator shell")).toBeNull();
   expect(screen.queryByText("Configuration shell")).toBeNull();
 });

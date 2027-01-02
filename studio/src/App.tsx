@@ -582,14 +582,12 @@ function StudioShell({
   const curatorOnly = activeRole === "config_curator" && !managesTeam(orgs, !!user?.is_super_admin, activeTeamID ?? "");
   const [location] = useLocation();
   const search = useSearch();
-  // A configuration-only role in the current team must not hide a
-  // document the reader can view in a different team. Mount just the
-  // reader, never the operator shell. Standalone teams can be absent
-  // from the org tree, so let the API check the target grant.
-  const [documentMatch, params] = useRoute("/teams/:id/memory/:space/*");
-  const limitedInOtherTeam = (curatorOnly || activeRole === "config_editor") && params?.id !== activeTeamID;
+  // Limited shells have no team browser. Mount only the reader for a
+  // document link and let the API check the requested grant. This includes
+  // the current team (ADR-078) and standalone teams absent from orgs.
+  const [documentMatch] = useRoute("/teams/:id/memory/:space/*");
   const standaloneMember = isRestricted && activeTeamID && activeRole;
-  if (documentMatch && (standaloneMember || (!isRestricted && limitedInOtherTeam))) {
+  if (documentMatch && (standaloneMember || curatorOnly || activeRole === "config_editor")) {
     return (
       <main className="h-screen">
         <Suspense fallback={<BootLoading />}>

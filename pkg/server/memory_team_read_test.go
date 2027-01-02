@@ -72,6 +72,10 @@ func TestMemoryDocumentExplicitTeam(t *testing.T) {
 	check(reader, "tenant-A", http.StatusOK, "# tenant-A")
 	check(reader, "", http.StatusOK, "# tenant-B")
 
+	// A configuration editor can read memory in their current team (ADR-078).
+	editor := liveBearer(t, srv, roleGateCaller("u-configed-a", "tenant-A", identity.RoleConfigEditor))
+	check(editor, "tenant-A", http.StatusOK, "# tenant-A")
+
 	other := liveBearer(t, srv, caller("u-member-b", "tenant-B"))
 	check(other, "", http.StatusOK, "# tenant-B")
 	check(other, "tenant-A", http.StatusForbidden, "")
